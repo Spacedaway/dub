@@ -59,9 +59,11 @@ export function chooseShow(
 
 export function declineShow(group: LookupGroup): Promise<void> {
   const previous = matchedShow(currentStatus(group));
+  const previousKey = previous === null ? null : comparableName(previous.name);
   return runLookup(group.key, async () => {
     await remember(group, {showId: null, namesakes: false}, null);
-    if (previous !== null) await forget(group, comparableName(previous.name));
+    if (previousKey !== null && previousKey !== group.nameKey)
+      await forget(group, previousKey);
     return {kind: 'declined'};
   });
 }
