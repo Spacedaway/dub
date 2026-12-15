@@ -58,11 +58,17 @@ export type UpdateStatus =
     }
   | {kind: 'downloaded'; update: Update};
 
+export type FolderMovesSetting = {
+  enabled: boolean;
+  destination: string | null;
+};
+
 type SessionState = {
   files: Array<ScannedFile>;
   parsedNames: ReadonlyMap<string, ParsedName | null>;
   companions: ReadonlyMap<string, string>;
   steps: Steps;
+  folderMoves: FolderMovesSetting;
   rowEdits: RowEdits;
   activity: Activity;
   history: Array<JournalEntry>;
@@ -86,6 +92,8 @@ type SessionActions = {
   setTemplateEnabled: (enabled: boolean) => void;
   setDefaultTemplates: (defaultTemplates: DefaultTemplates) => void;
   setFolderTemplates: (folderTemplates: FolderTemplates) => void;
+  setFolderMovesEnabled: (enabled: boolean) => void;
+  setDestination: (destination: string | null) => void;
   replaceSteps: (settings: StepSettings) => void;
   setPresets: (presets: Array<Preset>) => void;
   addTextStep: (kind: TextStepKind) => string;
@@ -147,6 +155,7 @@ export const useSession = create<SessionState & SessionActions>()(
     parsedNames: new Map(),
     companions: new Map(),
     steps: initialSteps,
+    folderMoves: {enabled: false, destination: null},
     rowEdits: noRowEdits,
     activity: {kind: 'idle'},
     history: [],
@@ -206,6 +215,12 @@ export const useSession = create<SessionState & SessionActions>()(
     },
     setFolderTemplates(folderTemplates) {
       set({steps: {...get().steps, folderTemplates}});
+    },
+    setFolderMovesEnabled(enabled) {
+      set({folderMoves: {...get().folderMoves, enabled}});
+    },
+    setDestination(destination) {
+      set({folderMoves: {...get().folderMoves, destination}});
     },
     replaceSteps({defaultTemplates, folderTemplates, template, textSteps}) {
       set({

@@ -2,6 +2,7 @@ import {useId, useState} from 'react';
 import {cn} from 'cn';
 import {ChevronRightIcon} from 'lucide-react';
 
+import {baseName} from '@/domain/files/base-name';
 import {
   batchSummary,
   batchTime,
@@ -169,12 +170,24 @@ function BatchFiles({files}: {files: Files}) {
       return (
         <ul className="ml-5.5 flex max-h-64 flex-col gap-1.5 overflow-y-auto text-xs">
           {files.rows.map(row => (
-            <li key={row.rowId} title={row.folder} className="flex flex-col">
+            <li
+              key={row.rowId}
+              title={
+                row.newFolder === null
+                  ? row.folder
+                  : `${row.folder} → ${row.newFolder}`
+              }
+              className="flex flex-col">
               <span className="truncate text-muted-foreground">
                 {row.oldName}
               </span>
               <span className="flex min-w-0 gap-1">
                 <span className="truncate">→ {row.newName}</span>
+                {row.newFolder !== null && (
+                  <span className="shrink-0 text-muted-foreground">
+                    in {baseName(row.newFolder)}
+                  </span>
+                )}
                 {row.state !== 'renamed' && (
                   <span className="shrink-0 text-muted-foreground">
                     · {stateLabel(row.state)}

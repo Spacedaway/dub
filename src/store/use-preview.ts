@@ -13,6 +13,7 @@ import {
   type EpisodeFlag,
 } from '@/domain/suggestions/episode-flags';
 import type {Plan, RowOutcome} from '@/ipc/contracts';
+import {activeFolderMoves} from '@/store/folder-moves';
 import {livePlanFor, type LivePlan} from '@/store/live-plan';
 import {useSession} from '@/store/session-store';
 
@@ -37,12 +38,18 @@ export function usePreview(): Preview {
   const companions = useSession(state => state.companions);
   const lookups = useSession(state => state.lookups);
   const steps = useSession(state => state.steps);
+  const folderMovesSetting = useSession(state => state.folderMoves);
   const rowEdits = useSession(state => state.rowEdits);
   const diskGeneration = useSession(state => state.diskGeneration);
   const planResult = useSession(state => state.planResult);
 
   const compiledSteps = useMemo(() => compileSteps(steps), [steps]);
   const deferredPipeline = useDeferredValue(compiledSteps.pipeline);
+  const folderTemplates = steps.folderTemplates;
+  const folderMoves = useMemo(
+    () => activeFolderMoves(folderMovesSetting, folderTemplates),
+    [folderMovesSetting, folderTemplates]
+  );
   const rows = useMemo(
     () =>
       buildPreview(
@@ -51,9 +58,18 @@ export function usePreview(): Preview {
         companions,
         lookups.files,
         deferredPipeline,
-        rowEdits
+        rowEdits,
+        folderMoves
       ),
-    [files, parsedNames, companions, lookups.files, deferredPipeline, rowEdits]
+    [
+      files,
+      parsedNames,
+      companions,
+      lookups.files,
+      deferredPipeline,
+      rowEdits,
+      folderMoves,
+    ]
   );
   const flags = useMemo(
     () => episodeFlags(files, parsedNames),
@@ -69,9 +85,10 @@ export function usePreview(): Preview {
     [isTemplateEnabled, template, parsedNames]
   );
   const renames = useMemo(() => proposedRenames(rows), [rows]);
+  const destination = folderMoves?.destination ?? null;
   const livePlan = useMemo(
-    () => livePlanFor(renames, diskGeneration, planResult),
-    [renames, diskGeneration, planResult]
+    () => livePlanFor(renames, destination, diskGeneration, planResult),
+    [renames, destination, diskGeneration, planResult]
   );
   const outcomes = useMemo(() => rowOutcomes(livePlan), [livePlan]);
   const counts = useMemo(() => countOutcomes(outcomes), [outcomes]);

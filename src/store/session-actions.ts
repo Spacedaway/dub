@@ -105,12 +105,12 @@ export async function applyPlan(plan: Plan): Promise<void> {
   const result = await runBatch('rename', plan.steps.length, onProgress =>
     commands.execute({kind: 'plan', plan}, onProgress)
   );
-  if (result !== null)
-    await rememberAppliedShows(plan.steps.map(step => step.rowId));
+  const moves = result === null ? new Map() : finishedMoves(plan, result);
+  if (result !== null) await rememberAppliedShows(moves);
   await finishBatch(
     result,
     plan.steps.flatMap(step => [step.from, step.to]),
-    result === null ? new Map() : finishedMoves(plan, result)
+    moves
   );
   if (result === null) return;
 

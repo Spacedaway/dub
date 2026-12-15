@@ -19,6 +19,7 @@ import {useSession} from '@/store/session-store';
 import type {Preview} from '@/store/use-preview';
 import {Button} from '@/ui/button';
 import {LabelledProgress} from '@/shared/components/labelled-progress';
+import {FoldersSection} from '@/features/folders/folders-section';
 import {HistoryDialog} from '@/features/history/history-dialog';
 import {ShowsSection} from '@/features/shows/shows-section';
 import {SectionHeading} from '@/features/sidebar/section-heading';
@@ -89,6 +90,8 @@ export function Sidebar({preview}: {preview: Preview}) {
           compiledSteps={compiledSteps}
           counterIgnoresEpisodes={counterIgnoresEpisodes}
         />
+
+        <FoldersSection />
       </div>
 
       <footer className="flex flex-col gap-2 border-t border-sidebar-border p-4">

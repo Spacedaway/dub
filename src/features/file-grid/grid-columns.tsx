@@ -403,13 +403,31 @@ function KindCell({row}: RowCellProps) {
 }
 
 function FolderCell({row}: RowCellProps) {
+  const destination = useSession(state => state.folderMoves.destination);
+  const directory =
+    row.proposal.kind === 'renamed' ? row.proposal.directory : null;
+  if (directory === null)
+    return (
+      <p
+        className="truncate text-xs text-muted-foreground"
+        title={row.file.directory}>
+        {row.file.folderName}
+      </p>
+    );
   return (
-    <p
-      className="truncate text-xs text-muted-foreground"
-      title={row.file.directory}>
-      {row.file.folderName}
+    <p className="truncate text-xs" title={directory}>
+      → {insideDestination(directory, destination)}
     </p>
   );
+}
+
+function insideDestination(
+  directory: string,
+  destination: string | null
+): string {
+  if (destination === null || !directory.startsWith(destination))
+    return directory;
+  return directory.slice(destination.length).replace(/^[\\/]+/, '');
 }
 
 function ReasonsTooltip({

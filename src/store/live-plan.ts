@@ -3,6 +3,7 @@ import {compileSteps} from '@/domain/steps/compile-steps';
 import {errorMessage} from '@/ipc/command-error';
 import * as commands from '@/ipc/commands';
 import type {Plan, ProposedRename} from '@/ipc/contracts';
+import {activeFolderMoves} from '@/store/folder-moves';
 import {useSession} from '@/store/session-store';
 
 export const planningDelayMs = 150;
@@ -23,18 +24,20 @@ let pendingRequest: ReturnType<typeof setTimeout> | undefined;
 
 export function planKey(
   renames: Array<ProposedRename>,
+  destination: string | null,
   diskGeneration: number
 ): string {
-  return `${diskGeneration}:${JSON.stringify(renames)}`;
+  return JSON.stringify([diskGeneration, destination, renames]);
 }
 
 export function livePlanFor(
   renames: Array<ProposedRename>,
+  destination: string | null,
   diskGeneration: number,
   planResult: PlanResult | null
 ): LivePlan {
   if (renames.length === 0) return {kind: 'nothingToPlan'};
-  return planResult?.key === planKey(renames, diskGeneration)
+  return planResult?.key === planKey(renames, destination, diskGeneration)
     ? planResult.plan
     : {kind: 'planning'};
 }
@@ -45,6 +48,7 @@ export function followPlanning(): () => void {
       state.files === previous.files &&
       state.lookups.files === previous.lookups.files &&
       state.steps === previous.steps &&
+      state.folderMoves === previous.folderMoves &&
       state.rowEdits === previous.rowEdits &&
       state.diskGeneration === previous.diskGeneration
     )
@@ -62,10 +66,13 @@ async function requestPlan(): Promise<void> {
     companions,
     lookups,
     steps,
+    folderMoves,
     rowEdits,
     diskGeneration,
     planResult,
   } = useSession.getState();
+  const moves = activeFolderMoves(folderMoves, steps.folderTemplates);
+  const destination = moves?.destination ?? null;
   const renames = proposedRenames(
     buildPreview(
       files,
@@ -73,17 +80,18 @@ async function requestPlan(): Promise<void> {
       companions,
       lookups.files,
       compileSteps(steps).pipeline,
-      rowEdits
+      rowEdits,
+      moves
     )
   );
-  const key = planKey(renames, diskGeneration);
+  const key = planKey(renames, destination, diskGeneration);
   if (renames.length === 0 || planResult?.key === key) return;
 
   let plan: SettledPlan;
   try {
     plan = {
       kind: 'planned',
-      plan: await commands.plan({revision, renames, destination: null}),
+      plan: await commands.plan({revision, renames, destination}),
     };
   } catch (error) {
     plan = {kind: 'failed', message: errorMessage(error)};

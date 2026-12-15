@@ -1,5 +1,6 @@
 import {toast} from 'sonner';
 
+import {locationOf} from '@/domain/files/parent-directory';
 import {folderKey} from '@/domain/lookups/folder-key';
 import {
   automaticCandidate,
@@ -7,7 +8,7 @@ import {
   type GroupStatus,
   type ShowLookup,
 } from '@/domain/lookups/group-status';
-import type {LookupGroup} from '@/domain/lookups/lookup-groups';
+import {showFolderOf, type LookupGroup} from '@/domain/lookups/lookup-groups';
 import {matchGroupEpisodes} from '@/domain/lookups/match-episodes';
 import {
   listingJson,
@@ -74,23 +75,50 @@ export async function lookUpAgain(group: LookupGroup): Promise<void> {
 }
 
 export async function rememberAppliedShows(
-  renamedPaths: Array<string>
+  newPaths: ReadonlyMap<string, string>
 ): Promise<void> {
-  const renamed = new Set(renamedPaths);
-  const automatic = useSession
-    .getState()
-    .lookups.groups.flatMap(({group, status}) =>
-      status.kind === 'matched' &&
-      status.how === 'automatic' &&
-      group.members.some(member => renamed.has(member.path))
-        ? [{group, show: status.listing.show, namesakes: status.namesakes}]
-        : []
+  const remembering: Array<Promise<void>> = [];
+  for (const {group, status} of useSession.getState().lookups.groups) {
+    const applied = appliedChoice(status);
+    if (applied === null) continue;
+    const showFolders = new Set(
+      group.members.flatMap(member => {
+        const newPath = newPaths.get(member.path);
+        return newPath === undefined ? [] : [showFolderOf(locationOf(newPath))];
+      })
     );
-  await Promise.all(
-    automatic.map(({group, show, namesakes}) =>
-      remember(group, {showId: show.id, namesakes}, show)
-    )
-  );
+    for (const showFolder of showFolders) {
+      if (showFolder === group.showFolder && applied.alreadyRemembered)
+        continue;
+      remembering.push(
+        remember({...group, showFolder}, applied.choice, applied.show)
+      );
+    }
+  }
+  await Promise.all(remembering);
+}
+
+function appliedChoice(status: GroupStatus): {
+  choice: cache.RememberedShow;
+  show: TvShow | null;
+  alreadyRemembered: boolean;
+} | null {
+  switch (status.kind) {
+    case 'matched':
+      return {
+        choice: {showId: status.listing.show.id, namesakes: status.namesakes},
+        show: status.listing.show,
+        alreadyRemembered: status.how !== 'automatic',
+      };
+    case 'declined':
+      return {
+        choice: {showId: null, namesakes: false},
+        show: null,
+        alreadyRemembered: true,
+      };
+    default:
+      return null;
+  }
 }
 
 export function retryLookup(group: LookupGroup): Promise<void> {

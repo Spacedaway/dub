@@ -43,7 +43,8 @@ function proposals(steps: Steps, files: Array<ScannedFile>) {
     new Map(),
     new Map(),
     compileSteps(steps).pipeline,
-    noRowEdits
+    noRowEdits,
+    null
   ).map(row => row.proposal);
 }
 
@@ -95,7 +96,7 @@ describe('buildPreview', () => {
   it('cleans names the template changes', () => {
     const files = [file('/media', 'a.mkv')];
     expect(names('Re:Zero - 01', files)).toEqual([
-      {kind: 'renamed', name: 'Re-Zero - 01.mkv'},
+      {kind: 'renamed', name: 'Re-Zero - 01.mkv', directory: null},
     ]);
   });
 });

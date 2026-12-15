@@ -14,6 +14,7 @@ export type BatchRowState =
 export type BatchRow = {
   rowId: string;
   folder: string;
+  newFolder: string | null;
   oldName: string;
   newName: string;
   state: BatchRowState;
@@ -60,9 +61,12 @@ export function batchRows(steps: Array<BatchStep>): Array<BatchRow> {
     const first = rowSteps[0];
     const last = rowSteps.at(-1);
     if (first === undefined || last === undefined) continue;
+    const folder = folderOf(first.from);
+    const newFolder = folderOf(last.to);
     rows.push({
       rowId,
-      folder: first.from.slice(0, -baseName(first.from).length - 1),
+      folder,
+      newFolder: newFolder === folder ? null : newFolder,
       oldName: baseName(first.from),
       newName: baseName(last.to),
       state: rowState(rowSteps),
@@ -73,6 +77,10 @@ export function batchRows(steps: Array<BatchStep>): Array<BatchRow> {
       compareNaturally(left.folder, right.folder) ||
       compareNaturally(left.oldName, right.oldName)
   );
+}
+
+function folderOf(path: string): string {
+  return path.slice(0, -baseName(path).length - 1);
 }
 
 function rowState(steps: Array<BatchStep>): BatchRowState {
