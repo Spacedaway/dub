@@ -61,6 +61,13 @@ impl Drives {
         }
     }
 
+    pub fn as_recorded_path(&self, volume_id: &str, path: &Path) -> PathBuf {
+        match self.mounts.get(volume_id) {
+            Some(mount) => translate(path, &mount.current, &mount.recorded),
+            None => path.to_path_buf(),
+        }
+    }
+
     pub fn current_volumes(&self, volumes: &[BatchVolume]) -> Vec<BatchVolume> {
         volumes
             .iter()
@@ -91,7 +98,13 @@ impl Drives {
         if !platform::is_stable_volume_id(volume_id) {
             return true;
         }
-        let folder = Path::new(path).parent().unwrap_or(Path::new(path));
+        let Some(folder) = Path::new(path)
+            .ancestors()
+            .skip(1)
+            .find(|folder| platform::path_present(folder))
+        else {
+            return false;
+        };
         let current_id = self
             .folder_volumes
             .entry(folder.to_path_buf())

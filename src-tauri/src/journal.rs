@@ -29,7 +29,7 @@ impl JournalPath {
     }
 }
 
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     r#"
     CREATE TABLE batches (
         id TEXT PRIMARY KEY,
@@ -75,6 +75,18 @@ const MIGRATIONS: [&str; 3] = [
         PRIMARY KEY (batch_id, volume_id)
     );
 "#,
+    r#"
+    ALTER TABLE batches ADD COLUMN destination TEXT;
+    CREATE TABLE folders (
+        batch_id TEXT NOT NULL REFERENCES batches (id),
+        position INTEGER NOT NULL,
+        action TEXT NOT NULL CHECK (action IN ('created', 'removed')),
+        volume_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('started', 'done')),
+        PRIMARY KEY (batch_id, position)
+    );
+"#,
 ];
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
@@ -109,6 +121,7 @@ database_text!(BatchStatus {
     Stopped => "stopped",
     Interrupted => "interrupted",
 });
+database_text!(FolderAction { Created => "created", Removed => "removed" });
 database_text!(StepRole { Direct => "direct", ToTemporary => "toTemporary", FromTemporary => "fromTemporary" });
 database_text!(StepStatus {
     Planned => "planned",
@@ -185,6 +198,19 @@ pub struct RecordedStep {
 pub struct BatchRecord {
     pub kind: BatchKind,
     pub status: BatchStatus,
+    pub destination: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderAction {
+    Created,
+    Removed,
+}
+
+#[derive(Debug, Clone)]
+pub struct FolderRecord {
+    pub volume_id: String,
+    pub path: String,
 }
 
 pub enum StepOutcome<'a> {
@@ -199,6 +225,7 @@ pub struct NewBatch<'a> {
     pub kind: BatchKind,
     pub undoes_batch_id: Option<&'a str>,
     pub plan_id: Option<&'a str>,
+    pub destination: Option<&'a str>,
     pub volumes: &'a [BatchVolume],
 }
 
@@ -225,13 +252,15 @@ pub fn begin_batch(
     let batch_id = batch.id;
     let transaction = connection.transaction()?;
     transaction.execute(
-        "INSERT INTO batches (id, kind, undoes_batch_id, plan_id, status, created_at, platform, app_version)
-         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)",
+        "INSERT INTO batches (id, kind, undoes_batch_id, plan_id, destination, status, created_at,
+                              platform, app_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6, ?7, ?8)",
         params![
             batch_id,
             batch.kind.as_text(),
             batch.undoes_batch_id,
             batch.plan_id,
+            batch.destination,
             now_ms(),
             std::env::consts::OS,
             env!("CARGO_PKG_VERSION"),
@@ -359,6 +388,61 @@ fn set_original_status(
     Ok(())
 }
 
+pub fn begin_folder_action(
+    connection: &Connection,
+    batch_id: &str,
+    action: FolderAction,
+    volume_id: &str,
+    path: &Path,
+) -> rusqlite::Result<u32> {
+    connection.query_row(
+        "INSERT INTO folders (batch_id, position, action, volume_id, path, status)
+         VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM folders WHERE batch_id = ?1),
+                 ?2, ?3, ?4, 'started')
+         RETURNING position",
+        params![
+            batch_id,
+            action.as_text(),
+            volume_id,
+            path.to_string_lossy()
+        ],
+        |row| row.get(0),
+    )
+}
+
+pub fn finish_folder_action(
+    connection: &Connection,
+    batch_id: &str,
+    position: u32,
+    happened: bool,
+) -> rusqlite::Result<()> {
+    let statement = if happened {
+        "UPDATE folders SET status = 'done' WHERE batch_id = ?1 AND position = ?2"
+    } else {
+        "DELETE FROM folders WHERE batch_id = ?1 AND position = ?2"
+    };
+    connection.execute(statement, params![batch_id, position])?;
+    Ok(())
+}
+
+pub fn load_folders(
+    connection: &Connection,
+    batch_id: &str,
+    action: FolderAction,
+) -> rusqlite::Result<Vec<FolderRecord>> {
+    let mut query = connection.prepare(
+        "SELECT volume_id, path FROM folders
+         WHERE batch_id = ?1 AND action = ?2 AND status = 'done' ORDER BY position",
+    )?;
+    let rows = query.query_map(params![batch_id, action.as_text()], |row| {
+        Ok(FolderRecord {
+            volume_id: row.get(0)?,
+            path: row.get(1)?,
+        })
+    })?;
+    rows.collect()
+}
+
 pub fn finish_batch(
     connection: &Connection,
     batch_id: &str,
@@ -377,19 +461,21 @@ pub fn load_batch(
 ) -> rusqlite::Result<Option<BatchRecord>> {
     connection
         .query_row(
-            "SELECT kind, status FROM batches WHERE id = ?1",
+            "SELECT kind, status, destination FROM batches WHERE id = ?1",
             params![batch_id],
             |row| {
                 let kind: String = row.get(0)?;
                 let status: String = row.get(1)?;
-                Ok((kind, status))
+                let destination: Option<String> = row.get(2)?;
+                Ok((kind, status, destination))
             },
         )
         .optional()?
-        .map(|(kind, status)| {
+        .map(|(kind, status, destination)| {
             Ok(BatchRecord {
                 kind: BatchKind::from_text(&kind).ok_or_else(|| invalid_text("kind", &kind))?,
                 status: batch_status_from_text(&status)?,
+                destination,
             })
         })
         .transpose()
@@ -519,6 +605,15 @@ pub fn recover(journal: &JournalPath) -> rusqlite::Result<()> {
         let mut drives = Drives::find_available(&load_batch_volumes(&connection, &batch_id)?);
         interrupt_batch(&mut connection, &batch_id, &mut drives)?;
     }
+
+    let unsettled_folders: Vec<String> = connection
+        .prepare("SELECT DISTINCT batch_id FROM folders WHERE status = 'started'")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for batch_id in unsettled_folders {
+        let mut drives = Drives::find_available(&load_batch_volumes(&connection, &batch_id)?);
+        settle_started_folders(&connection, &batch_id, &mut drives)?;
+    }
     Ok(())
 }
 
@@ -529,6 +624,7 @@ pub fn interrupt_batch(
 ) -> rusqlite::Result<()> {
     let transaction = connection.transaction()?;
     settle_started_steps(&transaction, batch_id, drives)?;
+    settle_started_folders(&transaction, batch_id, drives)?;
     finish_batch(&transaction, batch_id, BatchStatus::Interrupted)?;
     transaction.commit()
 }
@@ -558,16 +654,19 @@ pub fn settle_batch_and_its_undo_batches(
 ) -> rusqlite::Result<()> {
     let transaction = connection.transaction()?;
     settle_started_steps(&transaction, batch_id, drives)?;
+    settle_started_folders(&transaction, batch_id, drives)?;
     let unsettled_undo_batches: Vec<String> = transaction
         .prepare(
             "SELECT id FROM batches b WHERE undoes_batch_id = ?1
-               AND EXISTS (SELECT 1 FROM steps s WHERE s.batch_id = b.id AND s.status = 'started')",
+               AND (EXISTS (SELECT 1 FROM steps s WHERE s.batch_id = b.id AND s.status = 'started')
+                 OR EXISTS (SELECT 1 FROM folders f WHERE f.batch_id = b.id AND f.status = 'started'))",
         )?
         .query_map(params![batch_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for undo_id in unsettled_undo_batches {
         let mut undo_drives = Drives::find_available(&load_batch_volumes(&transaction, &undo_id)?);
         settle_started_steps(&transaction, &undo_id, &mut undo_drives)?;
+        settle_started_folders(&transaction, &undo_id, &mut undo_drives)?;
     }
     transaction.commit()
 }
@@ -603,6 +702,37 @@ fn settle_started_steps(
             )?,
             (true, true) | (false, false) => {}
         }
+    }
+    Ok(())
+}
+
+fn settle_started_folders(
+    connection: &Connection,
+    batch_id: &str,
+    drives: &mut Drives,
+) -> rusqlite::Result<()> {
+    let started: Vec<(u32, String, String, String)> = connection
+        .prepare(
+            "SELECT position, action, volume_id, path FROM folders
+             WHERE batch_id = ?1 AND status = 'started'",
+        )?
+        .query_map(params![batch_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (position, action, volume_id, path) in started {
+        let action =
+            FolderAction::from_text(&action).ok_or_else(|| invalid_text("action", &action))?;
+        let path = drives.translate(&volume_id, &path);
+        if !drives.holds(&volume_id, &path) {
+            continue;
+        }
+        let present = platform::path_present(Path::new(&path));
+        let happened = match action {
+            FolderAction::Created => present,
+            FolderAction::Removed => !present,
+        };
+        finish_folder_action(connection, batch_id, position, happened)?;
     }
     Ok(())
 }

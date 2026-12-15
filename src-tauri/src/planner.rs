@@ -132,7 +132,7 @@ fn inspect(
         RenameTarget::SameFolder { name } => (source_directory.clone(), name),
         RenameTarget::Folder { directory, name } => {
             let directory = folders::normalised(directory);
-            if same_folder(&directory, &source_directory) {
+            if folders::same_folder(&directory, &source_directory) {
                 (source_directory.clone(), name)
             } else {
                 (directory, name)
@@ -204,13 +204,6 @@ fn inspect(
         problems,
         warnings,
     }
-}
-
-fn same_folder(left: &Path, right: &Path) -> bool {
-    let key = |path: &Path| {
-        names::collision_key(&path.components().collect::<PathBuf>().to_string_lossy())
-    };
-    key(left) == key(right)
 }
 
 fn inspect_target_folder(

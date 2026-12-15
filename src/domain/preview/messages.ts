@@ -84,6 +84,8 @@ export function describeFailure(failure: RenameFailure): string {
       return 'the name is too long for this drive';
     case 'driveDisconnected':
       return 'the drive was disconnected';
+    case 'folderMissing':
+      return 'the folder it was going into is no longer there';
     case 'other':
       return failure.message;
   }
@@ -97,6 +99,8 @@ export function describeSkip(reason: SkipReason): string {
       return "it's no longer there";
     case 'originalNameTaken':
       return 'another file now has its original name';
+    case 'folderGone':
+      return 'its original folder is gone';
   }
 }
 

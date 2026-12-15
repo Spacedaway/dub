@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -13,9 +13,10 @@ use windows_sys::Win32::Foundation::{
     ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_WRITE_PROTECT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ACCESS_RIGHTS, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-    GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
-    GetVolumePathNamesForVolumeNameW, MOVE_FILE_FLAGS, MoveFileExW,
+    FILE_ACCESS_RIGHTS, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS, GetVolumeInformationW,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, GetVolumePathNamesForVolumeNameW,
+    MOVE_FILE_FLAGS, MoveFileExW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode,
@@ -206,6 +207,13 @@ pub fn directory_writable(directory: &Path) -> bool {
 
 pub fn folders_creatable(directory: &Path) -> bool {
     opens_with(directory, FILE_ADD_SUBDIRECTORY)
+}
+
+// Explorer reads a folder's desktop.ini only when the folder is read-only or system, as known folders such as Videos are.
+pub fn is_customised_folder(folder: &Path) -> bool {
+    std::fs::metadata(folder).map_or(true, |metadata| {
+        metadata.file_attributes() & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM) != 0
+    })
 }
 
 fn opens_with(directory: &Path, access: FILE_ACCESS_RIGHTS) -> bool {

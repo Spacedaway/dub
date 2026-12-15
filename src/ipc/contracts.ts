@@ -135,9 +135,14 @@ export type RenameFailure =
   | {kind: 'differentVolume'}
   | {kind: 'nameTooLong'}
   | {kind: 'driveDisconnected'}
+  | {kind: 'folderMissing'}
   | {kind: 'other'; message: string; osCode: number | null};
 
-export type SkipReason = 'fileChanged' | 'fileMissing' | 'originalNameTaken';
+export type SkipReason =
+  | 'fileChanged'
+  | 'fileMissing'
+  | 'originalNameTaken'
+  | 'folderGone';
 
 export type BatchKind = 'rename' | 'undo';
 

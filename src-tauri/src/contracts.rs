@@ -301,6 +301,7 @@ pub enum RenameFailure {
     DifferentVolume,
     NameTooLong,
     DriveDisconnected,
+    FolderMissing,
     Other {
         message: String,
         os_code: Option<i32>,
@@ -321,6 +322,7 @@ pub enum SkipReason {
     FileChanged,
     FileMissing,
     OriginalNameTaken,
+    FolderGone,
 }
 
 #[derive(Debug, Deserialize)]

@@ -49,6 +49,10 @@ pub fn path_present(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
+pub fn is_customised_folder(folder: &Path) -> bool {
+    native::is_customised_folder(folder)
+}
+
 pub fn directory_present(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }

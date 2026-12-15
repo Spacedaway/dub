@@ -142,6 +142,10 @@ pub fn folders_creatable(directory: &Path) -> bool {
     directory_writable(directory)
 }
 
+pub fn is_customised_folder(_folder: &Path) -> bool {
+    false
+}
+
 struct VolumeAttributes {
     uuid: Option<String>,
     supports_exclusive_rename: bool,

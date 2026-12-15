@@ -6,10 +6,9 @@ use crate::contracts::{
     FileAccess, FolderDepth, ScanProblem, ScanRequest, ScanResponse, ScannedFile, VolumeAccess,
     VolumeInfo,
 };
+use crate::folders::is_system_junk;
 use crate::journal::milliseconds_since_epoch;
 use crate::planner::{DiskProbe, FileProbe};
-
-const SYSTEM_JUNK: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
 pub fn scan(request: ScanRequest) -> ScanResponse {
     let mut collector = Collector::default();
@@ -157,16 +156,6 @@ fn file_name_text(path: &Path) -> Option<String> {
     path.file_name()
         .and_then(|name| name.to_str())
         .map(str::to_string)
-}
-
-fn is_system_junk(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_default();
-    SYSTEM_JUNK
-        .iter()
-        .any(|junk| junk.eq_ignore_ascii_case(&name))
 }
 
 fn is_hidden_in_folder(path: &Path) -> bool {

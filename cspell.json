@@ -54,6 +54,7 @@
     "nobrowse",
     "noninteractive",
     "NOWAIT",
+    "peekable",
     "RDONLY",
     "readnfo",
     "renamer",
@@ -80,6 +81,7 @@
     "volattr",
     "volname",
     "vostfr",
-    "writable"
+    "writable",
+    "xattr"
   ]
 }

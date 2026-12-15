@@ -29,6 +29,10 @@ pub fn folders_creatable(_directory: &Path) -> bool {
     true
 }
 
+pub fn is_customised_folder(_folder: &Path) -> bool {
+    false
+}
+
 pub fn locate_volume(_volume_id: &str, _recorded_mount: &Path) -> DriveLocation {
     DriveLocation::Untracked
 }

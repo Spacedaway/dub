@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,8 +15,10 @@ use crate::contracts::{
 };
 use crate::drives::Drives;
 use crate::error::CommandError;
+use crate::folders;
 use crate::journal::{
-    self, BatchVolume, Fingerprint, JournalPath, JournalStep, NewBatch, RecordedStep, StepOutcome,
+    self, BatchVolume, Fingerprint, FolderAction, JournalPath, JournalStep, NewBatch, RecordedStep,
+    StepOutcome,
 };
 use crate::names;
 use crate::platform;
@@ -65,6 +67,7 @@ pub fn execute(
         kind: BatchKind::Rename,
         undoes_batch_id: None,
         plan_id: Some(&plan.plan_id),
+        destination: plan.destination.as_deref(),
         volumes: &volumes,
     };
     journal::begin_batch(&mut connection, &batch, &steps)?;
@@ -74,7 +77,15 @@ pub fn execute(
     });
 
     let mut drives = Drives::as_recorded(&volumes);
-    let result = run_rename_steps(&mut connection, &batch_id, &steps, &drives, &progress);
+    let destination = plan.destination.as_deref().map(Path::new);
+    let result = run_rename_steps(
+        &mut connection,
+        &batch_id,
+        &steps,
+        destination,
+        &mut drives,
+        &progress,
+    );
     if result.is_err() {
         let _ = journal::interrupt_batch(&mut connection, &batch_id, &mut drives);
     }
@@ -128,6 +139,28 @@ fn plan_volumes(plan: &Plan) -> Result<Vec<BatchVolume>, CommandError> {
             }),
         }
     }
+
+    let mut moving = plan
+        .steps
+        .iter()
+        .filter(|step| folders::changes_folder(&step.from, &step.to))
+        .peekable();
+    if moving.peek().is_some() {
+        let destination = plan
+            .destination
+            .as_deref()
+            .map(Path::new)
+            .filter(|destination| platform::directory_present(destination))
+            .ok_or_else(|| {
+                CommandError::InvalidRequest("the destination folder is missing".to_string())
+            })?;
+        let volume = platform::volume_info(destination)?;
+        if moving.any(|step| step.volume_id != volume.id) {
+            return Err(CommandError::InvalidRequest(
+                "the destination is on another drive".to_string(),
+            ));
+        }
+    }
     Ok(volumes)
 }
 
@@ -135,15 +168,25 @@ fn run_rename_steps(
     connection: &mut Connection,
     batch_id: &str,
     steps: &[JournalStep],
-    drives: &Drives,
+    destination: Option<&Path>,
+    drives: &mut Drives,
     progress: &impl Fn(BatchProgress),
 ) -> Result<BatchResult, CommandError> {
     let total_steps = steps.len() as u32;
     let mut touched_paths = Vec::new();
+    let inside_destination = |folder: &Path| {
+        destination
+            .is_some_and(|destination| folder != destination && folder.starts_with(destination))
+    };
 
     for (index, step) in steps.iter().enumerate() {
         let next_position = steps.get(index + 1).map(|next| next.position);
-        match platform::rename_no_overwrite(Path::new(&step.from), Path::new(&step.to)) {
+        let renamed =
+            create_target_folders(connection, batch_id, step, inside_destination, drives)?
+                .and_then(|()| {
+                    platform::rename_no_overwrite(Path::new(&step.from), Path::new(&step.to))
+                });
+        match renamed {
             Ok(()) => {
                 let fingerprint = Fingerprint::of(Path::new(&step.to));
                 journal::record_step(
@@ -187,6 +230,7 @@ fn run_rename_steps(
     }
 
     journal::finish_batch(connection, batch_id, BatchStatus::Completed)?;
+    let _ = remove_emptied_source_folders(connection, batch_id, drives);
     Ok(BatchResult {
         batch_id: batch_id.to_string(),
         kind: BatchKind::Rename,
@@ -196,6 +240,86 @@ fn run_rename_steps(
         skipped: Vec::new(),
         touched_paths,
     })
+}
+
+fn create_target_folders(
+    connection: &Connection,
+    batch_id: &str,
+    step: &JournalStep,
+    may_create: impl Fn(&Path) -> bool,
+    drives: &Drives,
+) -> Result<Result<(), RenameFailure>, CommandError> {
+    let Some(folder) = Path::new(&step.to).parent() else {
+        return Ok(Ok(()));
+    };
+    let Some(missing) = folders::missing_folders(folder, may_create) else {
+        return Ok(Err(RenameFailure::FolderMissing));
+    };
+    for folder in &missing {
+        let position = journal::begin_folder_action(
+            connection,
+            batch_id,
+            FolderAction::Created,
+            &step.volume_id,
+            &drives.as_recorded_path(&step.volume_id, folder),
+        )?;
+        let created = folders::create_folder(folder);
+        journal::finish_folder_action(connection, batch_id, position, created == Ok(true))?;
+        if let Err(failure) = created {
+            return Ok(Err(failure));
+        }
+    }
+    Ok(Ok(()))
+}
+
+fn remove_emptied_source_folders(
+    connection: &Connection,
+    batch_id: &str,
+    drives: &mut Drives,
+) -> Result<(), CommandError> {
+    let candidates = journal::load_steps(connection, batch_id)?
+        .into_iter()
+        .filter(|recorded| {
+            recorded.status == StepStatus::Done
+                && folders::changes_folder(&recorded.step.from, &recorded.step.to)
+        })
+        .filter_map(|recorded| {
+            let from = drives.translate(&recorded.step.volume_id, &recorded.step.from);
+            let folder = Path::new(&from).parent()?.to_path_buf();
+            Some((recorded.step.volume_id, folder))
+        })
+        .collect();
+    remove_emptied_folders(connection, batch_id, candidates, drives)
+}
+
+fn remove_emptied_folders(
+    connection: &Connection,
+    batch_id: &str,
+    mut candidates: Vec<(String, PathBuf)>,
+    drives: &mut Drives,
+) -> Result<(), CommandError> {
+    candidates.sort_by(|(_, left), (_, right)| {
+        Reverse(left.components().count())
+            .cmp(&Reverse(right.components().count()))
+            .then_with(|| left.cmp(right))
+    });
+    candidates.dedup_by(|(_, left), (_, right)| left == right);
+    for (volume_id, folder) in candidates {
+        if !drives.holds(&volume_id, &folder.to_string_lossy()) || !folders::may_remove(&folder) {
+            continue;
+        }
+        let position = journal::begin_folder_action(
+            connection,
+            batch_id,
+            FolderAction::Removed,
+            &volume_id,
+            &drives.as_recorded_path(&volume_id, &folder),
+        )?;
+        let _ = folders::remove_emptied(&folder);
+        let removed = !platform::path_present(&folder);
+        journal::finish_folder_action(connection, batch_id, position, removed)?;
+    }
+    Ok(())
 }
 
 pub fn resume(
@@ -234,8 +358,27 @@ pub fn resume(
             ..step
         })
         .collect();
+    let destination = batch.destination.as_deref().and_then(|destination| {
+        let moved = recorded
+            .iter()
+            .find(|recorded| folders::changes_folder(&recorded.step.from, &recorded.step.to))?;
+        Some(PathBuf::from(
+            drives.translate(&moved.step.volume_id, destination),
+        ))
+    });
     for step in &steps {
-        revalidate_step(step.position, &step.from, &step.to)?;
+        revalidate_step(step.position, &step.from, &step.to, destination.as_deref())?;
+    }
+    let destination_needed = steps
+        .iter()
+        .any(|step| folders::changes_folder(&step.from, &step.to));
+    let destination_present = destination
+        .as_deref()
+        .is_some_and(platform::directory_present);
+    if destination_needed && !destination_present {
+        return Err(CommandError::ResumeBlocked(
+            "the destination folder is no longer there".to_string(),
+        ));
     }
     if let Some(reason) = group_blocker(&steps, &mut drives) {
         return Err(CommandError::ResumeBlocked(
@@ -243,6 +386,7 @@ pub fn resume(
                 SkipReason::FileChanged => "a file waiting to be renamed has changed",
                 SkipReason::FileMissing => "a file waiting to be renamed is no longer there",
                 SkipReason::OriginalNameTaken => "another file now has one of the new names",
+                SkipReason::FolderGone => "a folder a file was going into is gone",
             }
             .to_string(),
         ));
@@ -253,7 +397,14 @@ pub fn resume(
         batch_id: batch_id.to_string(),
         total_steps: steps.len() as u32,
     });
-    let result = run_rename_steps(&mut connection, batch_id, &steps, &drives, &progress);
+    let result = run_rename_steps(
+        &mut connection,
+        batch_id,
+        &steps,
+        destination.as_deref(),
+        &mut drives,
+        &progress,
+    );
     if result.is_err() {
         let _ = journal::interrupt_batch(&mut connection, batch_id, &mut drives);
     }
@@ -386,6 +537,20 @@ fn undo_with(
     let mut drives = Drives::find(&recorded_volumes)?;
     journal::settle_batch_and_its_undo_batches(&mut connection, batch_id, &mut drives)?;
 
+    let removed_folders: HashSet<String> =
+        journal::load_folders(&connection, batch_id, FolderAction::Removed)?
+            .into_iter()
+            .map(|folder| names::collision_key(&drives.translate(&folder.volume_id, &folder.path)))
+            .collect();
+    let created_folders: Vec<(String, PathBuf)> =
+        journal::load_folders(&connection, batch_id, FolderAction::Created)?
+            .into_iter()
+            .map(|folder| {
+                let path = drives.translate(&folder.volume_id, &folder.path);
+                (folder.volume_id, PathBuf::from(path))
+            })
+            .collect();
+
     let recorded = journal::load_steps(&connection, batch_id)?;
     let mut steps: Vec<JournalStep> = Vec::new();
     let mut units: Vec<Range<usize>> = Vec::new();
@@ -420,6 +585,7 @@ fn undo_with(
         kind: BatchKind::Undo,
         undoes_batch_id: Some(batch_id),
         plan_id: None,
+        destination: None,
         volumes: &current_volumes,
     };
     journal::begin_batch(&mut connection, &batch, &steps)?;
@@ -427,40 +593,76 @@ fn undo_with(
         batch_id: undo_id.clone(),
         total_steps: steps.len() as u32,
     });
+    let mut drives = Drives::as_recorded(&current_volumes);
 
+    let plan = UndoPlan {
+        steps,
+        units,
+        removed_folders,
+    };
     let result = run_undo_steps(
         &mut connection,
         &undo_id,
-        &steps,
-        &units,
+        &plan,
         &mut drives,
         &progress,
         rename,
     );
-    if result.is_err() {
-        let mut drives = Drives::as_recorded(&current_volumes);
-        let _ = journal::interrupt_batch(&mut connection, &undo_id, &mut drives);
+    match &result {
+        Ok(_) => {
+            let _ =
+                remove_folders_left_by_undo(&connection, &undo_id, created_folders, &mut drives);
+        }
+        Err(_) => {
+            let _ = journal::interrupt_batch(&mut connection, &undo_id, &mut drives);
+        }
     }
     result
+}
+
+fn remove_folders_left_by_undo(
+    connection: &Connection,
+    undo_id: &str,
+    mut candidates: Vec<(String, PathBuf)>,
+    drives: &mut Drives,
+) -> Result<(), CommandError> {
+    candidates.extend(
+        journal::load_folders(connection, undo_id, FolderAction::Created)?
+            .into_iter()
+            .map(|folder| (folder.volume_id, PathBuf::from(folder.path))),
+    );
+    remove_emptied_folders(connection, undo_id, candidates, drives)
+}
+
+struct UndoPlan {
+    steps: Vec<JournalStep>,
+    units: Vec<Range<usize>>,
+    removed_folders: HashSet<String>,
 }
 
 fn run_undo_steps(
     connection: &mut Connection,
     undo_id: &str,
-    steps: &[JournalStep],
-    units: &[Range<usize>],
+    plan: &UndoPlan,
     drives: &mut Drives,
     progress: &impl Fn(BatchProgress),
     rename: &impl Fn(&Path, &Path) -> Result<(), RenameFailure>,
 ) -> Result<BatchResult, CommandError> {
+    let steps = &plan.steps;
     let total_steps = steps.len() as u32;
     let mut skipped = Vec::new();
     let mut touched_paths = Vec::new();
     let mut completed_steps = 0u32;
     let next_position = |index: usize| steps.get(index + 1).map(|next| next.position);
+    let was_removed = |folder: &Path| {
+        plan.removed_folders
+            .contains(&names::collision_key(&folder.to_string_lossy()))
+    };
 
-    for group in units.iter().cloned() {
-        if let Some(reason) = group_blocker(&steps[group.clone()], drives) {
+    for group in plan.units.iter().cloned() {
+        let blocker = group_blocker(&steps[group.clone()], drives)
+            .or_else(|| folder_blocker(&steps[group.clone()], was_removed));
+        if let Some(reason) = blocker {
             for index in group {
                 let step = &steps[index];
                 journal::record_step(
@@ -482,7 +684,9 @@ fn run_undo_steps(
         let mut moved: Vec<usize> = Vec::new();
         for index in group.clone() {
             let step = &steps[index];
-            match rename(Path::new(&step.from), Path::new(&step.to)) {
+            let renamed = create_target_folders(connection, undo_id, step, was_removed, drives)?
+                .and_then(|()| rename(Path::new(&step.from), Path::new(&step.to)));
+            match renamed {
                 Ok(()) => {
                     let fingerprint = Fingerprint::of(Path::new(&step.to));
                     journal::record_step(
@@ -707,36 +911,63 @@ fn group_blocker(group: &[JournalStep], drives: &mut Drives) -> Option<SkipReaso
     None
 }
 
+fn folder_blocker(group: &[JournalStep], may_create: impl Fn(&Path) -> bool) -> Option<SkipReason> {
+    let can_recreate = group.iter().all(|step| {
+        Path::new(&step.to)
+            .parent()
+            .is_some_and(|folder| folders::missing_folders(folder, &may_create).is_some())
+    });
+    (!can_recreate).then_some(SkipReason::FolderGone)
+}
+
 fn revalidate_steps(plan: &Plan) -> Result<(), CommandError> {
+    let destination = plan.destination.as_deref().map(Path::new);
     for (index, step) in plan.steps.iter().enumerate() {
         if step.position != index as u32 + 1 {
             return Err(CommandError::InvalidRequest(
                 "steps are out of order".to_string(),
             ));
         }
-        revalidate_step(step.position, &step.from, &step.to)?;
+        revalidate_step(step.position, &step.from, &step.to, destination)?;
     }
     Ok(())
 }
 
-fn revalidate_step(position: u32, from: &str, to: &str) -> Result<(), CommandError> {
-    let from = Path::new(from);
+fn revalidate_step(
+    position: u32,
+    from: &str,
+    to: &str,
+    destination: Option<&Path>,
+) -> Result<(), CommandError> {
+    let invalid =
+        |problem: &str| CommandError::InvalidRequest(format!("step {position} {problem}"));
     let to = Path::new(to);
-    if from.parent() != to.parent() {
-        return Err(CommandError::InvalidRequest(format!(
-            "step {position} leaves its folder"
-        )));
+    if folders::changes_folder(from, &to.to_string_lossy()) {
+        let destination = destination
+            .filter(|destination| folders::is_plain_absolute(destination))
+            .ok_or_else(|| invalid("leaves its folder"))?;
+        let folder = to.parent().unwrap_or(to);
+        if !folders::is_plain_absolute(to) || !folder.starts_with(destination) {
+            return Err(invalid("leaves the destination"));
+        }
+        let new_folders = folders::missing_folders(folder, |path| {
+            path != destination && path.starts_with(destination)
+        })
+        .ok_or_else(|| invalid("goes into a missing destination"))?;
+        if !new_folders.iter().all(|folder| has_valid_name(folder)) {
+            return Err(invalid("has an invalid folder name"));
+        }
     }
-    let name = to
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if !names::validate_name(name).is_empty() {
-        return Err(CommandError::InvalidRequest(format!(
-            "step {position} has an invalid name"
-        )));
+    if !has_valid_name(to) {
+        return Err(invalid("has an invalid name"));
     }
     Ok(())
+}
+
+fn has_valid_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| names::validate_name(name).is_empty())
 }
 
 fn inverse(role: StepRole) -> StepRole {
@@ -821,8 +1052,42 @@ mod tests {
             )
         }
 
+        fn plan_moves(&self, moves: &[(&str, &str, Option<&str>)]) -> Plan {
+            fs::create_dir_all(self.file("library")).unwrap();
+            let renames = moves
+                .iter()
+                .map(|(from, to, video)| {
+                    let target = self.file(to);
+                    ProposedRename {
+                        row_id: from.to_string(),
+                        source: self.path(from),
+                        target: RenameTarget::Folder {
+                            directory: target.parent().unwrap().to_string_lossy().into_owned(),
+                            name: target.file_name().unwrap().to_string_lossy().into_owned(),
+                        },
+                        companion_of: video.map(str::to_string),
+                    }
+                })
+                .collect();
+            planner::plan(
+                PlanRequest {
+                    revision: 1,
+                    destination: Some(self.path("library")),
+                    renames,
+                },
+                &mut DiskProbe::default(),
+            )
+        }
+
         fn contents(&self, name: &str) -> Option<String> {
             fs::read_to_string(self.file(name)).ok()
+        }
+
+        fn tree(&self) -> Vec<String> {
+            let mut entries = Vec::new();
+            list_below(self.folder.path(), "", &mut entries);
+            entries.sort();
+            entries
         }
 
         fn set_modified(&self, name: &str, time: SystemTime) {
@@ -858,18 +1123,7 @@ mod tests {
         }
 
         fn begin_without_running(&self, plan: &Plan) -> &'static str {
-            const BATCH_ID: &str = "interrupted";
-            let steps = with_source_fingerprints(plan);
-            let volumes = plan_volumes(plan).unwrap();
-            let batch = NewBatch {
-                id: BATCH_ID,
-                kind: BatchKind::Rename,
-                undoes_batch_id: None,
-                plan_id: Some(&plan.plan_id),
-                volumes: &volumes,
-            };
-            journal::begin_batch(&mut self.journal.open().unwrap(), &batch, &steps).unwrap();
-            BATCH_ID
+            begin_without_running(&self.journal, plan)
         }
 
         fn newest_history_entry(&self) -> JournalEntry {
@@ -884,6 +1138,45 @@ mod tests {
                 .into_iter()
                 .map(|recorded| recorded.status)
                 .collect()
+        }
+    }
+
+    fn begin_without_running(journal: &JournalPath, plan: &Plan) -> &'static str {
+        const BATCH_ID: &str = "interrupted";
+        let steps = with_source_fingerprints(plan);
+        let volumes = plan_volumes(plan).unwrap();
+        let batch = NewBatch {
+            id: BATCH_ID,
+            kind: BatchKind::Rename,
+            undoes_batch_id: None,
+            plan_id: Some(&plan.plan_id),
+            destination: plan.destination.as_deref(),
+            volumes: &volumes,
+        };
+        journal::begin_batch(&mut journal.open().unwrap(), &batch, &steps).unwrap();
+        BATCH_ID
+    }
+
+    fn hdiutil(arguments: &[&str]) {
+        let status = std::process::Command::new("hdiutil")
+            .args(arguments)
+            .status()
+            .unwrap();
+        assert!(status.success(), "hdiutil {arguments:?} failed");
+    }
+
+    fn list_below(folder: &Path, prefix: &str, entries: &mut Vec<String>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("journal.db") {
+                continue;
+            }
+            let relative = format!("{prefix}{name}");
+            if entry.file_type().unwrap().is_dir() {
+                list_below(&entry.path(), &format!("{relative}/"), entries);
+            }
+            entries.push(relative);
         }
     }
 
@@ -1346,6 +1639,223 @@ mod tests {
         assert_eq!(workspace.names(), vec!["a.txt"]);
     }
 
+    #[test]
+    fn moves_into_new_folders_and_undo_puts_everything_back() {
+        let workspace = Workspace::new(&[
+            "downloads/Show.S01/a.mkv",
+            "downloads/Show.S01/.DS_Store",
+            "downloads/Show.S01/Subs/a.en.srt",
+        ]);
+        let plan = workspace.plan_moves(&[
+            (
+                "downloads/Show.S01/a.mkv",
+                "library/Show/Season 01/Show 1.mkv",
+                None,
+            ),
+            (
+                "downloads/Show.S01/Subs/a.en.srt",
+                "library/Show/Season 01/Subs/Show 1.en.srt",
+                Some("downloads/Show.S01/a.mkv"),
+            ),
+        ]);
+        let result = execute(&workspace.gate, &workspace.journal, plan, |_| {}).unwrap();
+        assert_eq!(result.outcome, BatchOutcome::Completed);
+        assert_eq!(
+            workspace.tree(),
+            vec![
+                "downloads",
+                "library",
+                "library/Show",
+                "library/Show/Season 01",
+                "library/Show/Season 01/Show 1.mkv",
+                "library/Show/Season 01/Subs",
+                "library/Show/Season 01/Subs/Show 1.en.srt",
+            ]
+        );
+
+        let undone = undo(
+            &workspace.gate,
+            &workspace.journal,
+            &result.batch_id,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(undone.outcome, BatchOutcome::Completed);
+        assert!(undone.skipped.is_empty());
+        assert_eq!(
+            workspace.tree(),
+            vec![
+                "downloads",
+                "downloads/Show.S01",
+                "downloads/Show.S01/Subs",
+                "downloads/Show.S01/Subs/a.en.srt",
+                "downloads/Show.S01/a.mkv",
+                "library",
+            ]
+        );
+        assert_eq!(
+            workspace.contents("downloads/Show.S01/a.mkv").as_deref(),
+            Some("downloads/Show.S01/a.mkv")
+        );
+    }
+
+    #[test]
+    fn a_source_folder_that_still_holds_files_stays() {
+        let workspace = Workspace::new(&["downloads/x/a.mkv", "downloads/x/notes.txt"]);
+        let plan = workspace.plan_moves(&[("downloads/x/a.mkv", "library/A/a.mkv", None)]);
+        execute(&workspace.gate, &workspace.journal, plan, |_| {}).unwrap();
+        assert_eq!(
+            workspace.tree(),
+            vec![
+                "downloads",
+                "downloads/x",
+                "downloads/x/notes.txt",
+                "library",
+                "library/A",
+                "library/A/a.mkv",
+            ]
+        );
+    }
+
+    #[test]
+    fn undo_keeps_the_new_folder_of_a_file_that_changed() {
+        let workspace = Workspace::new(&["downloads/a.mkv", "downloads/b.mkv"]);
+        let plan = workspace.plan_moves(&[
+            ("downloads/a.mkv", "library/A/a.mkv", None),
+            ("downloads/b.mkv", "library/B/b.mkv", None),
+        ]);
+        let result = execute(&workspace.gate, &workspace.journal, plan, |_| {}).unwrap();
+        assert_eq!(
+            workspace.tree(),
+            vec![
+                "library",
+                "library/A",
+                "library/A/a.mkv",
+                "library/B",
+                "library/B/b.mkv",
+            ]
+        );
+        workspace.change("library/B/b.mkv");
+
+        let undone = undo(
+            &workspace.gate,
+            &workspace.journal,
+            &result.batch_id,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(undone.skipped.len(), 1);
+        assert_eq!(
+            workspace.tree(),
+            vec![
+                "downloads",
+                "downloads/a.mkv",
+                "library",
+                "library/B",
+                "library/B/b.mkv",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_created_just_before_a_crash_is_settled_and_resume_finishes() {
+        let workspace = Workspace::new(&["downloads/a.mkv"]);
+        let plan = workspace.plan_moves(&[("downloads/a.mkv", "library/Show/a.mkv", None)]);
+        let batch_id = workspace.begin_without_running(&plan);
+        let show = workspace.file("library/Show");
+        journal::begin_folder_action(
+            &workspace.journal.open().unwrap(),
+            batch_id,
+            FolderAction::Created,
+            &plan.steps[0].volume_id,
+            &show,
+        )
+        .unwrap();
+        fs::create_dir(&show).unwrap();
+
+        journal::recover(&workspace.journal).unwrap();
+        assert_eq!(workspace.step_statuses(batch_id), vec![StepStatus::Planned]);
+
+        let resumed = resume(&workspace.gate, &workspace.journal, batch_id, |_| {}).unwrap();
+        assert_eq!(resumed.outcome, BatchOutcome::Completed);
+        assert_eq!(
+            workspace.tree(),
+            vec!["library", "library/Show", "library/Show/a.mkv"]
+        );
+
+        undo(&workspace.gate, &workspace.journal, batch_id, |_| {}).unwrap();
+        assert_eq!(
+            workspace.tree(),
+            vec!["downloads", "downloads/a.mkv", "library"]
+        );
+    }
+
+    #[test]
+    fn a_swap_across_folders_uses_a_temporary_name() {
+        let workspace = Workspace::new(&["library/x/a.mkv", "library/y/b.mkv"]);
+        let plan = workspace.plan_moves(&[
+            ("library/x/a.mkv", "library/y/b.mkv", None),
+            ("library/y/b.mkv", "library/x/a.mkv", None),
+        ]);
+        assert_eq!(plan.steps.len(), 3);
+        let result = execute(&workspace.gate, &workspace.journal, plan, |_| {}).unwrap();
+        assert_eq!(
+            workspace.contents("library/y/b.mkv").as_deref(),
+            Some("library/x/a.mkv")
+        );
+        assert_eq!(
+            workspace.contents("library/x/a.mkv").as_deref(),
+            Some("library/y/b.mkv")
+        );
+
+        undo(
+            &workspace.gate,
+            &workspace.journal,
+            &result.batch_id,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            workspace.contents("library/x/a.mkv").as_deref(),
+            Some("library/x/a.mkv")
+        );
+        assert_eq!(
+            workspace.tree(),
+            vec![
+                "library",
+                "library/x",
+                "library/x/a.mkv",
+                "library/y",
+                "library/y/b.mkv",
+            ]
+        );
+    }
+
+    #[test]
+    fn moves_outside_the_destination_or_into_a_missing_one_are_refused() {
+        let workspace = Workspace::new(&["downloads/a.mkv"]);
+        let plan = workspace.plan_moves(&[("downloads/a.mkv", "library/Show/a.mkv", None)]);
+        let escaping = [
+            workspace.file("elsewhere/a.mkv"),
+            workspace
+                .file("library")
+                .join("..")
+                .join("elsewhere")
+                .join("a.mkv"),
+        ];
+        for to in escaping {
+            let mut tampered = plan.clone();
+            tampered.steps[0].to = to.to_string_lossy().into_owned();
+            let result = execute(&workspace.gate, &workspace.journal, tampered, |_| {});
+            assert!(matches!(result, Err(CommandError::InvalidRequest(_))));
+        }
+
+        fs::remove_dir(workspace.file("library")).unwrap();
+        let result = execute(&workspace.gate, &workspace.journal, plan, |_| {});
+        assert!(matches!(result, Err(CommandError::InvalidRequest(_))));
+        assert_eq!(workspace.tree(), vec!["downloads", "downloads/a.mkv"]);
+    }
+
     fn stop_before_the_second_rename(workspace: &Workspace) -> BatchResult {
         let plan = workspace.plan(&[("a.txt", "x.txt"), ("b.txt", "y.txt")]);
         fs::write(workspace.path("y.txt"), "in the way").unwrap();
@@ -1534,16 +2044,10 @@ mod tests {
     #[ignore = "creates and mounts a disk image with hdiutil"]
     fn undo_works_after_the_image_is_remounted_elsewhere() {
         let scratch = tempfile::tempdir().unwrap();
-        let path = |name: &str| scratch.path().join(name).to_string_lossy().into_owned();
+        let root = scratch.path().canonicalize().unwrap();
+        let path = |name: &str| root.join(name).to_string_lossy().into_owned();
         let (image, first_mount, second_mount) =
             (path("remount.dmg"), path("first"), path("second"));
-        let hdiutil = |arguments: &[&str]| {
-            let status = std::process::Command::new("hdiutil")
-                .args(arguments)
-                .status()
-                .unwrap();
-            assert!(status.success(), "hdiutil {arguments:?} failed");
-        };
         hdiutil(&[
             "create",
             "-size",
@@ -1559,7 +2063,7 @@ mod tests {
         let file = |mount: &str, name: &str| Path::new(mount).join(name);
         fs::write(file(&first_mount, "a.txt"), "a").unwrap();
         fs::write(file(&first_mount, "b.txt"), "b").unwrap();
-        let journal = JournalPath(scratch.path().join("journal.db"));
+        let journal = JournalPath(root.join("journal.db"));
         let gate = BatchGate::default();
         let renames = [("a.txt", "b.txt"), ("b.txt", "c.txt")]
             .iter()
@@ -1598,6 +2102,65 @@ mod tests {
             restored,
             (Some("a".to_string()), Some("b".to_string()), None)
         );
+    }
+
+    #[test]
+    #[ignore = "creates and mounts a disk image with hdiutil"]
+    fn undo_after_resuming_on_another_mount_finds_the_moved_folders() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let (image, first_mount, second_mount) = (path("moves.dmg"), path("first"), path("second"));
+        hdiutil(&[
+            "create", "-size", "16m", "-fs", "APFS", "-volname", "Moves", &image,
+        ]);
+        hdiutil(&["attach", "-nobrowse", "-mountpoint", &first_mount, &image]);
+
+        let file = |mount: &str, name: &str| Path::new(mount).join(name);
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        fs::create_dir_all(file(&first_mount, "source")).unwrap();
+        fs::create_dir_all(file(&first_mount, "library")).unwrap();
+        fs::write(file(&first_mount, "source/a.txt"), "a").unwrap();
+        let journal = JournalPath(root.join("journal.db"));
+        let gate = BatchGate::default();
+        let plan = planner::plan(
+            PlanRequest {
+                revision: 1,
+                destination: Some(text(file(&first_mount, "library"))),
+                renames: vec![ProposedRename {
+                    row_id: "a.txt".to_string(),
+                    source: text(file(&first_mount, "source/a.txt")),
+                    target: RenameTarget::Folder {
+                        directory: text(file(&first_mount, "library/Show")),
+                        name: "a.txt".to_string(),
+                    },
+                    companion_of: None,
+                }],
+            },
+            &mut DiskProbe::default(),
+        );
+        assert!(plan.steps.len() == 1, "{plan:?}");
+        let batch_id = begin_without_running(&journal, &plan);
+        journal::finish_batch(&journal.open().unwrap(), batch_id, BatchStatus::Interrupted)
+            .unwrap();
+
+        hdiutil(&["detach", &first_mount]);
+        hdiutil(&["attach", "-nobrowse", "-mountpoint", &second_mount, &image]);
+        let resumed = resume(&gate, &journal, batch_id, |_| {}).unwrap();
+        let source_removed = !file(&second_mount, "source").exists();
+        hdiutil(&["detach", &second_mount]);
+
+        hdiutil(&["attach", "-nobrowse", "-mountpoint", &first_mount, &image]);
+        let undone = undo(&gate, &journal, batch_id, |_| {}).unwrap();
+        let restored = fs::read_to_string(file(&first_mount, "source/a.txt")).ok();
+        let show_removed = !file(&first_mount, "library/Show").exists();
+        hdiutil(&["detach", &first_mount]);
+
+        assert_eq!(resumed.outcome, BatchOutcome::Completed);
+        assert!(source_removed);
+        assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+        assert_eq!(restored.as_deref(), Some("a"));
+        assert!(show_removed);
     }
 
     #[test]
@@ -1690,6 +2253,52 @@ mod tests {
         let undone = undo(&gate, &journal, &case_only.batch_id, |_| {}).unwrap();
         assert_eq!(undone.outcome, BatchOutcome::Completed);
         assert!(names().contains(&"a.txt".to_string()));
+
+        fs::create_dir(path("source")).unwrap();
+        fs::create_dir(path("library")).unwrap();
+        fs::write(path("source/d.txt"), "d").unwrap();
+        #[cfg(target_os = "macos")]
+        std::process::Command::new("xattr")
+            .args(["-w", "com.spacedaway.dub.test", "1"])
+            .arg(path("source/d.txt"))
+            .status()
+            .unwrap();
+        let move_plan = planner::plan(
+            PlanRequest {
+                revision: 1,
+                destination: Some(path("library").to_string_lossy().into_owned()),
+                renames: vec![ProposedRename {
+                    row_id: "d.txt".to_string(),
+                    source: path("source/d.txt").to_string_lossy().into_owned(),
+                    target: RenameTarget::Folder {
+                        directory: path("library/Show").to_string_lossy().into_owned(),
+                        name: "d.txt".to_string(),
+                    },
+                    companion_of: None,
+                }],
+            },
+            &mut DiskProbe::default(),
+        );
+        let moved = execute(&gate, &journal, move_plan, |_| {}).unwrap();
+        assert_eq!(moved.outcome, BatchOutcome::Completed);
+        let listing = |folder: &str| {
+            fs::read_dir(path(folder)).ok().map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        println!(
+            "after the move: source {:?}, library/Show {:?}",
+            listing("source"),
+            listing("library/Show")
+        );
+        assert_eq!(fs::read_to_string(path("library/Show/d.txt")).unwrap(), "d");
+
+        let undone_move = undo(&gate, &journal, &moved.batch_id, |_| {}).unwrap();
+        assert_eq!(undone_move.outcome, BatchOutcome::Completed);
+        assert_eq!(fs::read_to_string(path("source/d.txt")).unwrap(), "d");
+        assert!(!path("library/Show").exists(), "undo leaves the new folder");
         let _ = fs::remove_file(&journal.0);
     }
 
