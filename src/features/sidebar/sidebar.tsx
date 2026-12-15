@@ -18,6 +18,7 @@ import {
 import {useSession} from '@/store/session-store';
 import type {Preview} from '@/store/use-preview';
 import {Button} from '@/ui/button';
+import {LabelledProgress} from '@/shared/components/labelled-progress';
 import {HistoryDialog} from '@/features/history/history-dialog';
 import {ShowsSection} from '@/features/shows/shows-section';
 import {SectionHeading} from '@/features/sidebar/section-heading';
@@ -92,7 +93,7 @@ export function Sidebar({preview}: {preview: Preview}) {
 
       <footer className="flex flex-col gap-2 border-t border-sidebar-border p-4">
         {activity.kind === 'running' && (
-          <Progress
+          <LabelledProgress
             completed={activity.completedSteps}
             total={activity.totalSteps}
             label={activity.batch === 'rename' ? 'Renaming' : 'Undoing'}
@@ -153,32 +154,4 @@ function renameLabel(
   if (hasInvalidStep) return 'Fix the step marked in red';
   if (readyCount === 0) return 'Nothing to rename';
   return `Rename ${readyCount} ${readyCount === 1 ? 'file' : 'files'}`;
-}
-
-function Progress({
-  completed,
-  total,
-  label,
-}: {
-  completed: number;
-  total: number;
-  label: string;
-}) {
-  const percentage = total === 0 ? 0 : Math.round((completed / total) * 100);
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex justify-between text-xs text-muted-foreground">
-        <span>{label}…</span>
-        <span className="tabular-nums">
-          {completed} of {total}
-        </span>
-      </div>
-      <div className="h-1 overflow-hidden rounded-full bg-muted">
-        <div
-          className="h-full bg-primary transition-[width]"
-          style={{width: `${percentage}%`}}
-        />
-      </div>
-    </div>
-  );
 }
