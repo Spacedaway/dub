@@ -13,9 +13,9 @@ use windows_sys::Win32::Foundation::{
     ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_WRITE_PROTECT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, GetVolumeInformationW,
-    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, GetVolumePathNamesForVolumeNameW,
-    MOVE_FILE_FLAGS, MoveFileExW,
+    FILE_ACCESS_RIGHTS, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+    GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+    GetVolumePathNamesForVolumeNameW, MOVE_FILE_FLAGS, MoveFileExW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode,
@@ -201,8 +201,16 @@ pub fn silence_missing_disk_prompts() {
 
 // Only adding files is checked: FILE_DELETE_CHILD isn't part of Modify, so requiring it would block ordinary folders.
 pub fn directory_writable(directory: &Path) -> bool {
+    opens_with(directory, FILE_ADD_FILE)
+}
+
+pub fn folders_creatable(directory: &Path) -> bool {
+    opens_with(directory, FILE_ADD_SUBDIRECTORY)
+}
+
+fn opens_with(directory: &Path, access: FILE_ACCESS_RIGHTS) -> bool {
     let opened = OpenOptions::new()
-        .access_mode(FILE_ADD_FILE)
+        .access_mode(access)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(directory);
     match opened {

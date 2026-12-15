@@ -25,6 +25,10 @@ pub fn directory_writable(_directory: &Path) -> bool {
     true
 }
 
+pub fn folders_creatable(_directory: &Path) -> bool {
+    true
+}
+
 pub fn locate_volume(_volume_id: &str, _recorded_mount: &Path) -> DriveLocation {
     DriveLocation::Untracked
 }

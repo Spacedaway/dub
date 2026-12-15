@@ -44,6 +44,18 @@ export function describeProblem(problem: PlanProblem): string {
       return "The drive holding this file couldn't be read.";
     case 'folderNotWritable':
       return "You don't have permission to change files in this folder.";
+    case 'destinationMissing':
+      return "The destination folder isn't there. Choose it again, or connect its drive.";
+    case 'differentDrive':
+      return 'The destination is on another drive. Dub only moves files within a drive.';
+    case 'invalidFolderName':
+      return `“${problem.folder}” can't be used as a folder name.`;
+    case 'fileInTheWay':
+      return `A file named “${baseName(problem.path)}” is where a folder needs to go.`;
+    case 'folderClash':
+      return problem.otherRowIds.length === 1
+        ? 'This file and another need the same path, one as a file and one as a folder.'
+        : `This file and ${problem.otherRowIds.length} others need the same path, as files and as folders.`;
   }
 }
 

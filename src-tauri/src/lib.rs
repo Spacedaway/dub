@@ -3,6 +3,7 @@ mod contracts;
 mod drives;
 mod error;
 mod executor;
+mod folders;
 mod journal;
 mod names;
 mod planner;

@@ -44,7 +44,9 @@ export type VolumeInfo = {
   idStability: 'stable' | 'mountPathOnly';
 };
 
-export type RenameTarget = {kind: 'sameFolder'; name: string};
+export type RenameTarget =
+  | {kind: 'sameFolder'; name: string}
+  | {kind: 'folder'; directory: string; name: string};
 
 export type ProposedRename = {
   rowId: string;
@@ -53,7 +55,11 @@ export type ProposedRename = {
   companionOf: string | null;
 };
 
-export type PlanRequest = {revision: number; renames: Array<ProposedRename>};
+export type PlanRequest = {
+  revision: number;
+  renames: Array<ProposedRename>;
+  destination: string | null;
+};
 
 export type PlanProblem =
   | {kind: 'emptyName'}
@@ -71,7 +77,12 @@ export type PlanProblem =
   | {kind: 'sourceMissing'}
   | {kind: 'readOnlyVolume'}
   | {kind: 'volumeUnavailable'}
-  | {kind: 'folderNotWritable'};
+  | {kind: 'folderNotWritable'}
+  | {kind: 'destinationMissing'}
+  | {kind: 'differentDrive'}
+  | {kind: 'invalidFolderName'; folder: string}
+  | {kind: 'fileInTheWay'; path: string}
+  | {kind: 'folderClash'; otherRowIds: Array<string>};
 
 export type PlanWarning = {
   kind: 'pathTooLongForWindows';
@@ -102,6 +113,7 @@ export type PlanStep = {
 export type Plan = {
   planId: string;
   revision: number;
+  destination: string | null;
   rows: Array<{rowId: string; outcome: RowOutcome}>;
   steps: Array<PlanStep>;
 };

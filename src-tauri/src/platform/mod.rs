@@ -41,8 +41,16 @@ pub fn directory_writable(directory: &Path) -> bool {
     native::directory_writable(directory)
 }
 
+pub fn folders_creatable(directory: &Path) -> bool {
+    native::folders_creatable(directory)
+}
+
 pub fn path_present(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
+}
+
+pub fn directory_present(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
 pub fn locate_volume(volume_id: &str, recorded_mount: &Path) -> DriveLocation {

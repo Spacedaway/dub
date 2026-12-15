@@ -107,6 +107,7 @@ pub enum IdStability {
 pub struct PlanRequest {
     pub revision: u64,
     pub renames: Vec<ProposedRename>,
+    pub destination: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,6 +127,7 @@ pub struct ProposedRename {
 )]
 pub enum RenameTarget {
     SameFolder { name: String },
+    Folder { directory: String, name: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +135,7 @@ pub enum RenameTarget {
 pub struct Plan {
     pub plan_id: String,
     pub revision: u64,
+    pub destination: Option<String>,
     pub rows: Vec<PlannedRow>,
     pub steps: Vec<PlanStep>,
 }
@@ -184,6 +187,11 @@ pub enum PlanProblem {
     ReadOnlyVolume,
     VolumeUnavailable,
     FolderNotWritable,
+    DestinationMissing,
+    DifferentDrive,
+    InvalidFolderName { folder: String },
+    FileInTheWay { path: String },
+    FolderClash { other_row_ids: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

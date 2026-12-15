@@ -67,6 +67,7 @@ async function answer(index: number): Promise<void> {
   pending.resolve({
     planId: targetNames(pending.request),
     revision: pending.request.revision,
+    destination: null,
     rows: [],
     steps: [],
   });

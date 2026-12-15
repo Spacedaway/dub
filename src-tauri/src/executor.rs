@@ -814,6 +814,7 @@ mod tests {
             planner::plan(
                 PlanRequest {
                     revision: 1,
+                    destination: None,
                     renames,
                 },
                 &mut DiskProbe::default(),
@@ -1574,6 +1575,7 @@ mod tests {
         let plan = planner::plan(
             PlanRequest {
                 revision: 1,
+                destination: None,
                 renames,
             },
             &mut DiskProbe::default(),
@@ -1640,6 +1642,7 @@ mod tests {
             planner::plan(
                 PlanRequest {
                     revision: 1,
+                    destination: None,
                     renames: vec![ProposedRename {
                         row_id: from.to_string(),
                         source: path(from).to_string_lossy().into_owned(),
@@ -1707,6 +1710,7 @@ mod tests {
         let plan = planner::plan(
             PlanRequest {
                 revision: 1,
+                destination: None,
                 renames: vec![ProposedRename {
                     row_id: "file".to_string(),
                     source: file.to_string_lossy().into_owned(),

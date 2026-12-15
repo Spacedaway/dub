@@ -81,7 +81,10 @@ async function requestPlan(): Promise<void> {
 
   let plan: SettledPlan;
   try {
-    plan = {kind: 'planned', plan: await commands.plan({revision, renames})};
+    plan = {
+      kind: 'planned',
+      plan: await commands.plan({revision, renames, destination: null}),
+    };
   } catch (error) {
     plan = {kind: 'failed', message: errorMessage(error)};
   }

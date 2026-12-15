@@ -138,6 +138,10 @@ pub fn directory_writable(directory: &Path) -> bool {
     unsafe { libc::access(directory_c_string.as_ptr(), libc::W_OK) == 0 }
 }
 
+pub fn folders_creatable(directory: &Path) -> bool {
+    directory_writable(directory)
+}
+
 struct VolumeAttributes {
     uuid: Option<String>,
     supports_exclusive_rename: bool,

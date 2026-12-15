@@ -7,6 +7,7 @@ use crate::contracts::{
     Plan, PlanProblem, PlanRequest, PlanStep, PlanWarning, PlannedRow, ProposedRename,
     RenameTarget, RowOutcome, StepRole, VolumeAccess, VolumeInfo,
 };
+use crate::folders;
 use crate::names;
 use crate::platform;
 
@@ -15,14 +16,17 @@ const TEMPORARY_NAME_LIMIT: usize = 250;
 
 pub trait FileProbe {
     fn exists(&mut self, path: &Path) -> bool;
+    fn is_directory(&mut self, path: &Path) -> bool;
     fn volume(&mut self, directory: &Path) -> Option<VolumeInfo>;
     fn directory_writable(&mut self, directory: &Path) -> bool;
+    fn folders_creatable(&mut self, directory: &Path) -> bool;
 }
 
 #[derive(Default)]
 pub struct DiskProbe {
     volumes: HashMap<PathBuf, Option<VolumeInfo>>,
     writable_directories: HashMap<PathBuf, bool>,
+    folder_creating_directories: HashMap<PathBuf, bool>,
 }
 
 impl DiskProbe {
@@ -36,11 +40,22 @@ impl FileProbe for DiskProbe {
         platform::path_present(path)
     }
 
+    fn is_directory(&mut self, path: &Path) -> bool {
+        platform::directory_present(path)
+    }
+
     fn directory_writable(&mut self, directory: &Path) -> bool {
         *self
             .writable_directories
             .entry(directory.to_path_buf())
             .or_insert_with(|| platform::directory_writable(directory))
+    }
+
+    fn folders_creatable(&mut self, directory: &Path) -> bool {
+        *self
+            .folder_creating_directories
+            .entry(directory.to_path_buf())
+            .or_insert_with(|| platform::folders_creatable(directory))
     }
 
     fn volume(&mut self, directory: &Path) -> Option<VolumeInfo> {
@@ -60,6 +75,7 @@ struct Candidate {
     target_key: String,
     volume_id: String,
     unchanged: bool,
+    new_folder_keys: Vec<String>,
     problems: Vec<PlanProblem>,
     warnings: Vec<PlanWarning>,
 }
@@ -82,13 +98,15 @@ pub fn plan(request: PlanRequest, probe: &mut impl FileProbe) -> Plan {
     let identifier = Uuid::now_v7();
     let plan_tag = identifier.simple().to_string()[24..].to_string();
 
+    let destination = request.destination.as_deref().map(folders::normalised);
     let mut candidates: Vec<Candidate> = request
         .renames
         .iter()
-        .map(|rename| inspect(rename, probe))
+        .map(|rename| inspect(rename, destination.as_deref(), probe))
         .collect();
 
     block_duplicates(&mut candidates);
+    block_folder_clashes(&mut candidates);
     block_occupied_targets(&mut candidates, probe);
     block_companions_without_their_video(&mut candidates);
     cascade_blocks(&mut candidates);
@@ -97,15 +115,31 @@ pub fn plan(request: PlanRequest, probe: &mut impl FileProbe) -> Plan {
     Plan {
         plan_id: identifier.to_string(),
         revision: request.revision,
+        destination: request.destination,
         rows: candidates.into_iter().map(into_row).collect(),
         steps,
     }
 }
 
-fn inspect(rename: &ProposedRename, probe: &mut impl FileProbe) -> Candidate {
-    let RenameTarget::SameFolder { name } = &rename.target;
+fn inspect(
+    rename: &ProposedRename,
+    destination: Option<&Path>,
+    probe: &mut impl FileProbe,
+) -> Candidate {
     let source = Path::new(&rename.source);
-    let directory = source.parent().map(Path::to_path_buf).unwrap_or_default();
+    let source_directory = source.parent().map(Path::to_path_buf).unwrap_or_default();
+    let (directory, name) = match &rename.target {
+        RenameTarget::SameFolder { name } => (source_directory.clone(), name),
+        RenameTarget::Folder { directory, name } => {
+            let directory = folders::normalised(directory);
+            if same_folder(&directory, &source_directory) {
+                (source_directory.clone(), name)
+            } else {
+                (directory, name)
+            }
+        }
+    };
+    let changes_folder = directory != source_directory;
     let target = directory.join(name);
     let source_name = source
         .file_name()
@@ -114,7 +148,7 @@ fn inspect(rename: &ProposedRename, probe: &mut impl FileProbe) -> Candidate {
 
     let source_path = rename.source.clone();
     let target_path = target.to_string_lossy().into_owned();
-    let unchanged = source_name == name;
+    let unchanged = !changes_folder && source_name == name;
 
     let mut problems = if unchanged {
         Vec::new()
@@ -135,14 +169,21 @@ fn inspect(rename: &ProposedRename, probe: &mut impl FileProbe) -> Candidate {
         problems.push(PlanProblem::SourceMissing);
     }
 
-    let volume = probe.volume(&directory);
+    let volume = probe.volume(&source_directory);
+    let mut new_folders = Vec::new();
     match &volume {
         None => problems.push(PlanProblem::VolumeUnavailable),
         Some(volume) if volume.access == VolumeAccess::ReadOnly && !unchanged => {
             problems.push(PlanProblem::ReadOnlyVolume)
         }
-        Some(_) if !unchanged && !probe.directory_writable(&directory) => {
+        Some(_) if !unchanged && !probe.directory_writable(&source_directory) => {
             problems.push(PlanProblem::FolderNotWritable)
+        }
+        Some(volume) if changes_folder => {
+            match inspect_target_folder(&directory, destination, &volume.id, probe) {
+                Ok(folders) => new_folders = folders,
+                Err(problem) => problems.push(problem),
+            }
         }
         Some(_) => {}
     }
@@ -156,8 +197,77 @@ fn inspect(rename: &ProposedRename, probe: &mut impl FileProbe) -> Candidate {
         target_path,
         volume_id: volume.map(|volume| volume.id).unwrap_or_default(),
         unchanged,
+        new_folder_keys: new_folders
+            .iter()
+            .map(|folder| names::collision_key(&folder.to_string_lossy()))
+            .collect(),
         problems,
         warnings,
+    }
+}
+
+fn same_folder(left: &Path, right: &Path) -> bool {
+    let key = |path: &Path| {
+        names::collision_key(&path.components().collect::<PathBuf>().to_string_lossy())
+    };
+    key(left) == key(right)
+}
+
+fn inspect_target_folder(
+    directory: &Path,
+    destination: Option<&Path>,
+    volume_id: &str,
+    probe: &mut impl FileProbe,
+) -> Result<Vec<PathBuf>, PlanProblem> {
+    let destination = destination
+        .filter(|destination| {
+            folders::is_plain_absolute(destination) && probe.is_directory(destination)
+        })
+        .ok_or(PlanProblem::DestinationMissing)?;
+    if !folders::is_plain_absolute(directory) || !directory.starts_with(destination) {
+        return Err(PlanProblem::InvalidFolderName {
+            folder: directory.to_string_lossy().into_owned(),
+        });
+    }
+
+    let mut new_folders = Vec::new();
+    let mut existing = directory;
+    while !probe.exists(existing) {
+        new_folders.push(existing.to_path_buf());
+        existing = existing.parent().ok_or(PlanProblem::DestinationMissing)?;
+    }
+    if !probe.is_directory(existing) {
+        return Err(PlanProblem::FileInTheWay {
+            path: existing.to_string_lossy().into_owned(),
+        });
+    }
+    if let Some(folder) = new_folders
+        .iter()
+        .rev()
+        .find_map(|folder| invalid_folder_name(folder))
+    {
+        return Err(PlanProblem::InvalidFolderName { folder });
+    }
+
+    let volume = probe
+        .volume(existing)
+        .ok_or(PlanProblem::VolumeUnavailable)?;
+    if volume.id != volume_id {
+        return Err(PlanProblem::DifferentDrive);
+    }
+    let writable = probe.directory_writable(existing)
+        && (new_folders.is_empty() || probe.folders_creatable(existing));
+    if !writable {
+        return Err(PlanProblem::FolderNotWritable);
+    }
+    Ok(new_folders)
+}
+
+fn invalid_folder_name(folder: &Path) -> Option<String> {
+    let name = folder.file_name()?;
+    match name.to_str() {
+        Some(name) if names::validate_name(name).is_empty() => None,
+        _ => Some(name.to_string_lossy().into_owned()),
     }
 }
 
@@ -179,6 +289,40 @@ fn block_duplicates(candidates: &mut [Candidate]) {
                 other_row_ids: others.clone(),
             });
         }
+    }
+}
+
+fn block_folder_clashes(candidates: &mut [Candidate]) {
+    let mut creators: HashMap<&String, Vec<usize>> = HashMap::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        for key in &candidate.new_folder_keys {
+            creators.entry(key).or_default().push(index);
+        }
+    }
+
+    let mut clashes: HashMap<usize, Vec<String>> = HashMap::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        if candidate.unchanged {
+            continue;
+        }
+        for &creator in creators.get(&candidate.target_key).into_iter().flatten() {
+            clashes
+                .entry(index)
+                .or_default()
+                .push(candidates[creator].row_id.clone());
+            clashes
+                .entry(creator)
+                .or_default()
+                .push(candidate.row_id.clone());
+        }
+    }
+
+    for (index, mut other_row_ids) in clashes {
+        other_row_ids.sort();
+        other_row_ids.dedup();
+        candidates[index]
+            .problems
+            .push(PlanProblem::FolderClash { other_row_ids });
     }
 }
 
@@ -461,36 +605,60 @@ mod tests {
     use super::*;
     use crate::contracts::{ExclusiveRename, IdStability};
 
+    #[derive(Default)]
     struct FakeDisk {
         files: HashSet<String>,
-        folder_writable: bool,
+        folders: HashSet<String>,
+        other_drive_folders: HashSet<String>,
+        unwritable_folders: HashSet<String>,
     }
 
     impl FakeDisk {
         fn with_files(names: &[&str]) -> Self {
             Self {
-                files: names
-                    .iter()
-                    .map(|name| names::collision_key(&path(name)))
-                    .collect(),
-                folder_writable: true,
+                files: names.iter().map(|name| key(&path(name))).collect(),
+                ..Self::default()
             }
+        }
+
+        fn with_library(names: &[&str]) -> Self {
+            let mut disk = Self::with_files(names);
+            disk.folders.insert(key(&library(&[])));
+            disk
         }
     }
 
     impl FileProbe for FakeDisk {
         fn exists(&mut self, path: &Path) -> bool {
-            self.files
-                .contains(&names::collision_key(&path.to_string_lossy()))
+            let key = key(&path.to_string_lossy());
+            self.files.contains(&key) || self.folders.contains(&key)
         }
 
-        fn directory_writable(&mut self, _directory: &Path) -> bool {
-            self.folder_writable
+        fn is_directory(&mut self, path: &Path) -> bool {
+            self.folders.contains(&key(&path.to_string_lossy()))
         }
 
-        fn volume(&mut self, _directory: &Path) -> Option<VolumeInfo> {
+        fn directory_writable(&mut self, directory: &Path) -> bool {
+            !self
+                .unwritable_folders
+                .contains(&key(&directory.to_string_lossy()))
+        }
+
+        fn folders_creatable(&mut self, directory: &Path) -> bool {
+            self.directory_writable(directory)
+        }
+
+        fn volume(&mut self, directory: &Path) -> Option<VolumeInfo> {
+            let other_drive = self
+                .other_drive_folders
+                .contains(&key(&directory.to_string_lossy()));
             Some(VolumeInfo {
-                id: "uuid:TEST".to_string(),
+                id: if other_drive {
+                    "uuid:OTHER"
+                } else {
+                    "uuid:TEST"
+                }
+                .to_string(),
                 mount_point: "/".to_string(),
                 label: "Test".to_string(),
                 file_system: "apfs".to_string(),
@@ -501,11 +669,47 @@ mod tests {
         }
     }
 
+    fn key(path: &str) -> String {
+        names::collision_key(path)
+    }
+
     fn path(name: &str) -> String {
         Path::new("/media")
             .join(name)
             .to_string_lossy()
             .into_owned()
+    }
+
+    fn library(folders: &[&str]) -> String {
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        folders
+            .iter()
+            .fold(Path::new(root).join("library"), |path, folder| {
+                path.join(folder)
+            })
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn move_to(from: &str, directory: &str, name: &str) -> ProposedRename {
+        ProposedRename {
+            target: RenameTarget::Folder {
+                directory: directory.to_string(),
+                name: name.to_string(),
+            },
+            ..rename(from, name)
+        }
+    }
+
+    fn run_into_library(disk: &mut FakeDisk, renames: Vec<ProposedRename>) -> Plan {
+        plan(
+            PlanRequest {
+                revision: 1,
+                renames,
+                destination: Some(library(&[])),
+            },
+            disk,
+        )
     }
 
     fn rename(from: &str, to: &str) -> ProposedRename {
@@ -537,6 +741,7 @@ mod tests {
             PlanRequest {
                 revision: 1,
                 renames,
+                destination: None,
             },
             disk,
         )
@@ -791,11 +996,160 @@ mod tests {
     #[test]
     fn unwritable_folders_are_blocked() {
         let mut disk = FakeDisk::with_files(&["a.mkv"]);
-        disk.folder_writable = false;
+        disk.unwritable_folders.insert(key("/media"));
         let plan = run(&mut disk, vec![rename("a.mkv", "b.mkv")]);
         assert_eq!(
             problems(&plan, "a.mkv"),
             vec![PlanProblem::FolderNotWritable]
+        );
+    }
+
+    #[test]
+    fn moves_create_folders_inside_the_destination() {
+        let mut disk = FakeDisk::with_library(&["a.mkv"]);
+        let season = library(&["Show", "Season 01"]);
+        let plan = run_into_library(&mut disk, vec![move_to("a.mkv", &season, "Show 1.mkv")]);
+        assert!(problems(&plan, "a.mkv").is_empty());
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            plan.steps[0].to,
+            Path::new(&season).join("Show 1.mkv").to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn a_move_that_keeps_its_name_still_moves() {
+        let mut disk = FakeDisk::with_library(&["a.mkv"]);
+        let plan = run_into_library(
+            &mut disk,
+            vec![move_to("a.mkv", &library(&["Show"]), "a.mkv")],
+        );
+        assert_eq!(moves(&plan), vec![pair("a.mkv", "a.mkv")]);
+    }
+
+    #[test]
+    fn a_folder_that_differs_only_in_case_is_the_same_folder() {
+        let mut disk = FakeDisk::with_files(&["a.mkv"]);
+        let plan = run(&mut disk, vec![move_to("a.mkv", "/MEDIA", "b.mkv")]);
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].to, path("b.mkv"));
+    }
+
+    #[test]
+    fn moves_need_a_destination_that_exists() {
+        let mut disk = FakeDisk::with_files(&["a.mkv"]);
+        let plan = run_into_library(
+            &mut disk,
+            vec![move_to("a.mkv", &library(&["Show"]), "a.mkv")],
+        );
+        assert_eq!(
+            problems(&plan, "a.mkv"),
+            vec![PlanProblem::DestinationMissing]
+        );
+    }
+
+    #[test]
+    fn folders_outside_the_destination_are_refused() {
+        let mut disk = FakeDisk::with_library(&["a.mkv", "b.mkv"]);
+        let escaping = Path::new(&library(&[]))
+            .join("..")
+            .join("elsewhere")
+            .to_string_lossy()
+            .into_owned();
+        let plan = run_into_library(
+            &mut disk,
+            vec![
+                move_to("a.mkv", "/elsewhere", "a.mkv"),
+                move_to("b.mkv", &escaping, "b.mkv"),
+            ],
+        );
+        assert!(plan.steps.is_empty());
+        for row_id in ["a.mkv", "b.mkv"] {
+            assert!(matches!(
+                problems(&plan, row_id)[..],
+                [PlanProblem::InvalidFolderName { .. }]
+            ));
+        }
+    }
+
+    #[test]
+    fn new_folders_with_invalid_names_are_blocked() {
+        let mut disk = FakeDisk::with_library(&["a.mkv"]);
+        let plan = run_into_library(
+            &mut disk,
+            vec![move_to("a.mkv", &library(&["Re:Zero"]), "a.mkv")],
+        );
+        assert_eq!(
+            problems(&plan, "a.mkv"),
+            vec![PlanProblem::InvalidFolderName {
+                folder: "Re:Zero".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_file_where_a_folder_must_go_blocks_the_move() {
+        let mut disk = FakeDisk::with_library(&["a.mkv"]);
+        disk.files.insert(key(&library(&["Show"])));
+        let plan = run_into_library(
+            &mut disk,
+            vec![move_to("a.mkv", &library(&["Show", "Season 01"]), "a.mkv")],
+        );
+        assert_eq!(
+            problems(&plan, "a.mkv"),
+            vec![PlanProblem::FileInTheWay {
+                path: library(&["Show"])
+            }]
+        );
+    }
+
+    #[test]
+    fn moves_to_another_drive_are_blocked() {
+        let mut disk = FakeDisk::with_library(&["a.mkv"]);
+        disk.other_drive_folders.insert(key(&library(&[])));
+        let plan = run_into_library(
+            &mut disk,
+            vec![move_to("a.mkv", &library(&["Show"]), "a.mkv")],
+        );
+        assert_eq!(problems(&plan, "a.mkv"), vec![PlanProblem::DifferentDrive]);
+    }
+
+    #[test]
+    fn folders_that_cannot_be_created_are_blocked() {
+        let mut disk = FakeDisk::with_library(&["a.mkv"]);
+        disk.unwritable_folders.insert(key(&library(&[])));
+        let plan = run_into_library(
+            &mut disk,
+            vec![move_to("a.mkv", &library(&["Show"]), "a.mkv")],
+        );
+        assert_eq!(
+            problems(&plan, "a.mkv"),
+            vec![PlanProblem::FolderNotWritable]
+        );
+    }
+
+    #[test]
+    fn a_target_where_another_row_needs_a_folder_blocks_both() {
+        let mut disk = FakeDisk::with_library(&["a.mkv", "b.mkv"]);
+        let plan = run_into_library(
+            &mut disk,
+            vec![
+                move_to("a.mkv", &library(&[]), "Show"),
+                move_to("b.mkv", &library(&["Show"]), "b.mkv"),
+            ],
+        );
+        assert!(plan.steps.is_empty());
+        assert_eq!(
+            problems(&plan, "a.mkv"),
+            vec![PlanProblem::FolderClash {
+                other_row_ids: vec!["b.mkv".to_string()]
+            }]
+        );
+        assert_eq!(
+            problems(&plan, "b.mkv"),
+            vec![PlanProblem::FolderClash {
+                other_row_ids: vec!["a.mkv".to_string()]
+            }]
         );
     }
 
