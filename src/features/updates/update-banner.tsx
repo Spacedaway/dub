@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from '@/ui/dialog';
 import {LabelledProgress} from '@/shared/components/labelled-progress';
+import {ReleaseNotes} from '@/features/updates/release-notes';
 
 export function UpdateBanner() {
   const status = useSession(state => state.update);
@@ -127,9 +128,9 @@ function ReleaseNotesDialog({
             You have Dub {update.currentVersion}.
           </DialogDescription>
         </DialogHeader>
-        <p className="max-h-[60vh] overflow-y-auto text-sm whitespace-pre-wrap">
-          {update.body}
-        </p>
+        <div className="max-h-[60vh] overflow-y-auto">
+          <ReleaseNotes markdown={update.body ?? ''} />
+        </div>
       </DialogContent>
     </Dialog>
   );
