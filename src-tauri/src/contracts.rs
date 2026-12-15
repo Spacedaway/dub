@@ -59,12 +59,6 @@ pub enum ScanProblem {
     Unreadable { path: String, message: String },
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VolumeInfoRequest {
-    pub paths: Vec<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeInfo {
@@ -73,7 +67,6 @@ pub struct VolumeInfo {
     pub label: String,
     pub file_system: String,
     pub access: VolumeAccess,
-    pub exclusive_rename: ExclusiveRename,
     pub id_stability: IdStability,
 }
 
@@ -86,17 +79,6 @@ pub enum VolumeAccess {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ExclusiveRename {
-    Native,
-    #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "MoveFileExW never overwrites on Windows")
-    )]
-    CheckThenRename,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub enum IdStability {
     Stable,
     MountPathOnly,
@@ -105,7 +87,6 @@ pub enum IdStability {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanRequest {
-    pub revision: u64,
     pub renames: Vec<ProposedRename>,
     pub destination: Option<String>,
 }
@@ -134,7 +115,6 @@ pub enum RenameTarget {
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub plan_id: String,
-    pub revision: u64,
     pub destination: Option<String>,
     pub rows: Vec<PlannedRow>,
     pub steps: Vec<PlanStep>,

@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::DriveLocation;
-use crate::contracts::{ExclusiveRename, IdStability, RenameFailure, VolumeAccess, VolumeInfo};
+use crate::contracts::{IdStability, RenameFailure, VolumeAccess, VolumeInfo};
 
 pub fn rename_no_overwrite(from: &Path, to: &Path) -> Result<(), RenameFailure> {
     let from_c_string = c_string(from).map_err(|error| super::other_failure(&error))?;
@@ -52,12 +52,7 @@ pub fn volume_info(path: &Path) -> io::Result<VolumeInfo> {
     let mounted_from = text_from_c_characters(&statistics.f_mntfromname);
     let file_system = text_from_c_characters(&statistics.f_fstypename);
     let read_only = statistics.f_flags & (libc::MNT_RDONLY as u32) != 0;
-    let attributes = volume_attributes(&mount_point).unwrap_or(VolumeAttributes {
-        uuid: None,
-        supports_exclusive_rename: false,
-    });
-
-    let (id, id_stability) = match attributes.uuid {
+    let (id, id_stability) = match volume_uuid(&mount_point).ok().flatten() {
         Some(uuid) => (format!("uuid:{uuid}"), IdStability::Stable),
         None => (format!("mount:{mounted_from}"), IdStability::MountPathOnly),
     };
@@ -71,11 +66,6 @@ pub fn volume_info(path: &Path) -> io::Result<VolumeInfo> {
             VolumeAccess::ReadOnly
         } else {
             VolumeAccess::ReadWrite
-        },
-        exclusive_rename: if attributes.supports_exclusive_rename {
-            ExclusiveRename::Native
-        } else {
-            ExclusiveRename::CheckThenRename
         },
         id_stability,
     })
@@ -146,26 +136,19 @@ pub fn is_customised_folder(_folder: &Path) -> bool {
     false
 }
 
-struct VolumeAttributes {
-    uuid: Option<String>,
-    supports_exclusive_rename: bool,
-}
-
-// getattrlist returns the requested attributes in ascending bit order.
 #[repr(C, packed(4))]
 struct VolumeAttributeBuffer {
     length: u32,
-    capabilities: libc::vol_capabilities_attr_t,
     uuid: [u8; 16],
 }
 
-fn volume_attributes(mount_point: &str) -> io::Result<VolumeAttributes> {
+fn volume_uuid(mount_point: &str) -> io::Result<Option<String>> {
     let mount_point_c_string = CString::new(mount_point)?;
     let mut request = libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,
         commonattr: 0,
-        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES | libc::ATTR_VOL_UUID,
+        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID,
         dirattr: 0,
         fileattr: 0,
         forkattr: 0,
@@ -188,18 +171,8 @@ fn volume_attributes(mount_point: &str) -> io::Result<VolumeAttributes> {
     // SAFETY: getattrlist succeeded; the buffer was zeroed, so any unwritten bytes are zero.
     let buffer = unsafe { buffer.assume_init() };
 
-    let capabilities = buffer.capabilities;
     let uuid = buffer.uuid;
-
-    let interfaces = libc::VOL_CAPABILITIES_INTERFACES;
-    let flag = libc::VOL_CAP_INT_RENAME_EXCL;
-    let supports_exclusive_rename = capabilities.valid[interfaces] & flag != 0
-        && capabilities.capabilities[interfaces] & flag != 0;
-
-    Ok(VolumeAttributes {
-        uuid: format_uuid(&uuid),
-        supports_exclusive_rename,
-    })
+    Ok(format_uuid(&uuid))
 }
 
 fn format_uuid(bytes: &[u8; 16]) -> Option<String> {

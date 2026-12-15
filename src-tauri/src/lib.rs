@@ -17,7 +17,6 @@ use tauri_plugin_sql::{Migration, MigrationKind};
 use crate::executor::BatchGate;
 use crate::journal::JournalPath;
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     platform::silence_missing_disk_prompts();
     tauri::Builder::default()
@@ -41,7 +40,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::scan,
-            commands::volume_info,
             commands::plan,
             commands::execute,
             commands::undo,

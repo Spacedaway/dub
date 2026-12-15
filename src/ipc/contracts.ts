@@ -40,7 +40,6 @@ export type VolumeInfo = {
   label: string;
   fileSystem: string;
   access: 'readWrite' | 'readOnly';
-  exclusiveRename: 'native' | 'checkThenRename';
   idStability: 'stable' | 'mountPathOnly';
 };
 
@@ -56,7 +55,6 @@ export type ProposedRename = {
 };
 
 export type PlanRequest = {
-  revision: number;
   renames: Array<ProposedRename>;
   destination: string | null;
 };
@@ -112,7 +110,6 @@ export type PlanStep = {
 
 export type Plan = {
   planId: string;
-  revision: number;
   destination: string | null;
   rows: Array<{rowId: string; outcome: RowOutcome}>;
   steps: Array<PlanStep>;

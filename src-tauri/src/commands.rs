@@ -1,36 +1,20 @@
-use std::path::Path;
-
 use tauri::ipc::Channel;
 use tauri::{State, Window};
 
 use crate::contracts::{
     BatchProgress, BatchRequest, BatchResult, BatchStep, ExecuteRequest, ExportPresetRequest,
-    HistoryRequest, JournalEntry, Plan, PlanRequest, ScanRequest, ScanResponse, VolumeInfo,
-    VolumeInfoRequest,
+    HistoryRequest, JournalEntry, Plan, PlanRequest, ScanRequest, ScanResponse,
 };
 use crate::error::CommandError;
 use crate::executor::{self, BatchGate};
 use crate::journal::{self, JournalPath};
 use crate::planner::{self, DiskProbe};
-use crate::platform;
 use crate::preset_files;
 use crate::scan;
 
 #[tauri::command]
 pub async fn scan(request: ScanRequest) -> Result<ScanResponse, CommandError> {
     run_blocking(move || Ok(scan::scan(request))).await
-}
-
-#[tauri::command]
-pub async fn volume_info(request: VolumeInfoRequest) -> Result<Vec<VolumeInfo>, CommandError> {
-    run_blocking(move || {
-        request
-            .paths
-            .iter()
-            .map(|path| platform::volume_info(Path::new(path)).map_err(CommandError::from))
-            .collect()
-    })
-    .await
 }
 
 #[tauri::command]

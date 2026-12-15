@@ -77,10 +77,7 @@ function matchEpisodes(
   }
 }
 
-export function seasonEpisodeLabel(
-  season: number,
-  episodes: Array<number>
-): string {
+function seasonEpisodeLabel(season: number, episodes: Array<number>): string {
   return `S${pad(season)}E${episodes.map(pad).join('-E')}`;
 }
 

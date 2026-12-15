@@ -1044,7 +1044,6 @@ mod tests {
                 .collect();
             planner::plan(
                 PlanRequest {
-                    revision: 1,
                     destination: None,
                     renames,
                 },
@@ -1071,7 +1070,6 @@ mod tests {
                 .collect();
             planner::plan(
                 PlanRequest {
-                    revision: 1,
                     destination: Some(self.path("library")),
                     renames,
                 },
@@ -2078,7 +2076,6 @@ mod tests {
             .collect();
         let plan = planner::plan(
             PlanRequest {
-                revision: 1,
                 destination: None,
                 renames,
             },
@@ -2125,7 +2122,6 @@ mod tests {
         let gate = BatchGate::default();
         let plan = planner::plan(
             PlanRequest {
-                revision: 1,
                 destination: Some(text(file(&first_mount, "library"))),
                 renames: vec![ProposedRename {
                     row_id: "a.txt".to_string(),
@@ -2204,7 +2200,6 @@ mod tests {
         let plan_for = |from: &str, to: &str| {
             planner::plan(
                 PlanRequest {
-                    revision: 1,
                     destination: None,
                     renames: vec![ProposedRename {
                         row_id: from.to_string(),
@@ -2265,7 +2260,6 @@ mod tests {
             .unwrap();
         let move_plan = planner::plan(
             PlanRequest {
-                revision: 1,
                 destination: Some(path("library").to_string_lossy().into_owned()),
                 renames: vec![ProposedRename {
                     row_id: "d.txt".to_string(),
@@ -2318,7 +2312,6 @@ mod tests {
             .expect("the drive needs at least one file");
         let plan = planner::plan(
             PlanRequest {
-                revision: 1,
                 destination: None,
                 renames: vec![ProposedRename {
                     row_id: "file".to_string(),

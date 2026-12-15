@@ -24,7 +24,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
 
 use super::DriveLocation;
-use crate::contracts::{ExclusiveRename, IdStability, RenameFailure, VolumeAccess, VolumeInfo};
+use crate::contracts::{IdStability, RenameFailure, VolumeAccess, VolumeInfo};
 
 const RETRY_DELAYS_MS: [u64; 3] = [250, 500, 1000];
 const WITHOUT_REPLACE_EXISTING_OR_COPY_ALLOWED: MOVE_FILE_FLAGS = 0;
@@ -140,7 +140,6 @@ pub fn volume_info(path: &Path) -> io::Result<VolumeInfo> {
         } else {
             VolumeAccess::ReadWrite
         },
-        exclusive_rename: ExclusiveRename::Native,
         id_stability,
     })
 }

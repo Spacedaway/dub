@@ -22,7 +22,7 @@ export type PlanResult = {key: string; plan: SettledPlan};
 let latestRevision = 0;
 let pendingRequest: ReturnType<typeof setTimeout> | undefined;
 
-export function planKey(
+function planKey(
   renames: Array<ProposedRename>,
   destination: string | null,
   diskGeneration: number
@@ -91,7 +91,7 @@ async function requestPlan(): Promise<void> {
   try {
     plan = {
       kind: 'planned',
-      plan: await commands.plan({revision, renames, destination}),
+      plan: await commands.plan({renames, destination}),
     };
   } catch (error) {
     plan = {kind: 'failed', message: errorMessage(error)};

@@ -2,7 +2,7 @@ use std::io;
 use std::path::Path;
 
 use super::DriveLocation;
-use crate::contracts::{ExclusiveRename, IdStability, RenameFailure, VolumeAccess, VolumeInfo};
+use crate::contracts::{IdStability, RenameFailure, VolumeAccess, VolumeInfo};
 
 pub fn rename_no_overwrite(from: &Path, to: &Path) -> Result<(), RenameFailure> {
     super::check_then_rename(from, to)
@@ -16,7 +16,6 @@ pub fn volume_info(path: &Path) -> io::Result<VolumeInfo> {
         label: "Disk".to_string(),
         file_system: "unknown".to_string(),
         access: VolumeAccess::ReadWrite,
-        exclusive_rename: ExclusiveRename::CheckThenRename,
         id_stability: IdStability::MountPathOnly,
     })
 }

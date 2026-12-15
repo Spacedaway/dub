@@ -11,15 +11,10 @@ import type {
   PlanRequest,
   ScanRequest,
   ScanResponse,
-  VolumeInfo,
 } from '@/ipc/contracts';
 
 export function scan(request: ScanRequest): Promise<ScanResponse> {
   return invoke('scan', {request});
-}
-
-export function volumeInfo(paths: Array<string>): Promise<Array<VolumeInfo>> {
-  return invoke('volume_info', {request: {paths}});
 }
 
 export function plan(request: PlanRequest): Promise<Plan> {

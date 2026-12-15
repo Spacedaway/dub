@@ -66,7 +66,6 @@ async function answer(index: number): Promise<void> {
   if (pending === undefined) throw new Error(`No plan request ${index}`);
   pending.resolve({
     planId: targetNames(pending.request),
-    revision: pending.request.revision,
     destination: null,
     rows: [],
     steps: [],

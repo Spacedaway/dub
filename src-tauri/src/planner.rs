@@ -114,7 +114,6 @@ pub fn plan(request: PlanRequest, probe: &mut impl FileProbe) -> Plan {
 
     Plan {
         plan_id: identifier.to_string(),
-        revision: request.revision,
         destination: request.destination,
         rows: candidates.into_iter().map(into_row).collect(),
         steps,
@@ -596,7 +595,7 @@ fn into_row(candidate: Candidate) -> PlannedRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{ExclusiveRename, IdStability};
+    use crate::contracts::IdStability;
 
     #[derive(Default)]
     struct FakeDisk {
@@ -656,7 +655,6 @@ mod tests {
                 label: "Test".to_string(),
                 file_system: "apfs".to_string(),
                 access: VolumeAccess::ReadWrite,
-                exclusive_rename: ExclusiveRename::Native,
                 id_stability: IdStability::Stable,
             })
         }
@@ -697,7 +695,6 @@ mod tests {
     fn run_into_library(disk: &mut FakeDisk, renames: Vec<ProposedRename>) -> Plan {
         plan(
             PlanRequest {
-                revision: 1,
                 renames,
                 destination: Some(library(&[])),
             },
@@ -732,7 +729,6 @@ mod tests {
     fn run(disk: &mut FakeDisk, renames: Vec<ProposedRename>) -> Plan {
         plan(
             PlanRequest {
-                revision: 1,
                 renames,
                 destination: None,
             },

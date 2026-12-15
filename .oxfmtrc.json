@@ -49,10 +49,6 @@
       {
         "groupName": "alias-styles",
         "elementNamePattern": ["@/styles", "@/styles/**"]
-      },
-      {
-        "groupName": "alias-app",
-        "elementNamePattern": ["@/app", "@/app/**"]
       }
     ],
     "groups": [
@@ -68,7 +64,6 @@
       "alias-shared",
       "alias-features",
       "alias-styles",
-      "alias-app",
       {
         "newlinesBetween": true
       },

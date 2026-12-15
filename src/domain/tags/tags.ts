@@ -1,6 +1,6 @@
 import type {NonEmptyArray} from '@/ipc/contracts';
 
-export const tagNames = [
+const tagNames = [
   'Original',
   'Ext',
   'Folder',

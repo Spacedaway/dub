@@ -1,20 +1,12 @@
 
 # Dependencies
 node_modules
-.venv/
-.cache/
 
 # Build and test output
 docs/
 dist
-dist-ssr
-.component-lab/
-.contact-sheets/
-test-results/
-playwright-report/
 
 # Logs
-logs
 *.log
 npm-debug.log*
 pnpm-debug.log*
