@@ -1,3 +1,4 @@
+import {companionSuffix} from '@/domain/files/companions';
 import type {FileLookup} from '@/domain/lookups/derive-lookups';
 import type {ParsedName} from '@/domain/parsing/parsed-name';
 import {
@@ -192,7 +193,7 @@ function followVideo(file: ScannedFile, video: PreviewRow): NameProposal {
   if (video.proposal.kind !== 'renamed') return {kind: 'unchanged'};
   const currentName = file.name.normalize('NFC');
   const suffix = sanitiseCompanionSuffix(
-    currentName.slice(video.file.stem.normalize('NFC').length)
+    companionSuffix(currentName, video.file.stem)
   );
   const name = (newStem(video) + suffix).normalize('NFC');
   return name === currentName ? {kind: 'unchanged'} : {kind: 'renamed', name};

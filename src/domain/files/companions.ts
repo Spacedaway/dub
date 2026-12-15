@@ -1,5 +1,8 @@
+import {parentDirectory} from '@/domain/files/parent-directory';
 import {isVideoExtension} from '@/domain/parsing/parse-file-name';
 import type {ScannedFile} from '@/ipc/contracts';
+
+const subtitleFolderNames = /^(?:subs?|subtitles?)$/i;
 
 export function findCompanions(
   files: Array<ScannedFile>
@@ -54,9 +57,23 @@ function pairCompanions(
     if (!videosByStem.has(key)) videosByStem.set(key, video.path);
   }
 
+  const videosByFolder = new Map<string, Array<string>>();
+  for (const video of videos) {
+    const folderVideos = videosByFolder.get(video.directory);
+    if (folderVideos === undefined)
+      videosByFolder.set(video.directory, [video.path]);
+    else folderVideos.push(video.path);
+  }
+
   const pairs = new Map<string, string>();
   for (const candidate of candidates) {
-    const video = longestMatchingVideo(candidate, videosByStem);
+    const videoFolder = subtitleFolderParent(candidate);
+    const video =
+      longestMatchingVideo(candidate, candidate.directory, videosByStem) ??
+      (videoFolder === null
+        ? undefined
+        : (longestMatchingVideo(candidate, videoFolder, videosByStem) ??
+          onlyVideo(videosByFolder.get(videoFolder))));
     if (video !== undefined) pairs.set(candidate.path, video);
   }
   return pairs;
@@ -64,17 +81,39 @@ function pairCompanions(
 
 function longestMatchingVideo(
   candidate: ScannedFile,
+  directory: string,
   videosByStem: ReadonlyMap<string, string>
 ): string | undefined {
   const name = candidate.name.normalize('NFC');
   for (let end = name.length - 1; end > 0; end -= 1) {
     if (name[end] !== '.' && name[end] !== '-') continue;
-    const video = videosByStem.get(
-      stemKey(candidate.directory, name.slice(0, end))
-    );
+    const video = videosByStem.get(stemKey(directory, name.slice(0, end)));
     if (video !== undefined) return video;
   }
   return undefined;
+}
+
+function onlyVideo(paths: Array<string> | undefined): string | undefined {
+  return paths?.length === 1 ? paths[0] : undefined;
+}
+
+function subtitleFolderParent(file: ScannedFile): string | null {
+  return subtitleFolderNames.test(file.folderName)
+    ? parentDirectory(file)
+    : null;
+}
+
+export function companionSuffix(
+  companionName: string,
+  videoStem: string
+): string {
+  const name = companionName.normalize('NFC');
+  const stem = videoStem.normalize('NFC');
+  const next = name.charAt(stem.length);
+  const followsStem =
+    name.slice(0, stem.length).toLowerCase() === stem.toLowerCase() &&
+    (next === '.' || next === '-');
+  return followsStem ? name.slice(stem.length) : `.${name}`;
 }
 
 function stemKey(directory: string, stem: string): string {

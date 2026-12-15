@@ -1,3 +1,4 @@
+import {parentDirectory} from '@/domain/files/parent-directory';
 import {readSeasonFolder} from '@/domain/parsing/parse-file-name';
 import type {ParsedName} from '@/domain/parsing/parsed-name';
 import {classifyFile, type FileKind} from '@/domain/suggestions/classify-file';
@@ -67,13 +68,8 @@ export function lookupGroups(
 }
 
 export function showFolderOf(file: ScannedFile): string {
-  const isSeasonFolder = readSeasonFolder(file.folderName) !== null;
-  if (!isSeasonFolder || !file.directory.endsWith(file.folderName))
-    return file.directory;
-  const parent = file.directory
-    .slice(0, file.directory.length - file.folderName.length)
-    .replace(/(?<=.)[\\/]+$/, '');
-  return parent === '' ? file.directory : parent;
+  if (readSeasonFolder(file.folderName) === null) return file.directory;
+  return parentDirectory(file) ?? file.directory;
 }
 
 function isEpisodeKind(kind: FileKind): kind is EpisodeKind {

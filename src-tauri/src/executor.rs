@@ -755,6 +755,7 @@ mod tests {
     };
     use crate::planner::{self, DiskProbe};
     use std::fs;
+    use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
     struct Workspace {
@@ -766,19 +767,28 @@ mod tests {
     impl Workspace {
         fn new(files: &[&str]) -> Self {
             let folder = tempfile::tempdir().unwrap();
-            for name in files {
-                fs::write(folder.path().join(name), name.as_bytes()).unwrap();
-            }
             let journal = JournalPath(folder.path().join("journal.db"));
-            Self {
+            let workspace = Self {
                 folder,
                 journal,
                 gate: BatchGate::default(),
+            };
+            for name in files {
+                let path = workspace.file(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, name.as_bytes()).unwrap();
             }
+            workspace
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            let mut path = self.folder.path().to_path_buf();
+            path.extend(name.split('/'));
+            path
         }
 
         fn path(&self, name: &str) -> String {
-            self.folder.path().join(name).to_string_lossy().into_owned()
+            self.file(name).to_string_lossy().into_owned()
         }
 
         fn plan(&self, renames: &[(&str, &str)]) -> Plan {
@@ -811,7 +821,7 @@ mod tests {
         }
 
         fn contents(&self, name: &str) -> Option<String> {
-            fs::read_to_string(self.folder.path().join(name)).ok()
+            fs::read_to_string(self.file(name)).ok()
         }
 
         fn set_modified(&self, name: &str, time: SystemTime) {
@@ -1189,6 +1199,35 @@ mod tests {
         .unwrap();
         assert_eq!(undone.skipped.len(), 3);
         assert_eq!(workspace.names(), vec!["w.en.srt", "w.mkv", "w.nfo"]);
+    }
+
+    #[test]
+    fn a_companion_in_a_subtitle_folder_renames_and_undoes_with_its_video() {
+        let workspace = Workspace::new(&["v.mkv", "Subs/2_English.srt"]);
+        let plan = workspace.plan_with_companions(&[
+            ("v.mkv", "w.mkv", None),
+            ("Subs/2_English.srt", "w.2_English.srt", Some("v.mkv")),
+        ]);
+        let result = execute(&workspace.gate, &workspace.journal, plan, |_| {}).unwrap();
+        assert_eq!(workspace.contents("w.mkv").as_deref(), Some("v.mkv"));
+        assert_eq!(
+            workspace.contents("Subs/w.2_English.srt").as_deref(),
+            Some("Subs/2_English.srt")
+        );
+
+        undo(
+            &workspace.gate,
+            &workspace.journal,
+            &result.batch_id,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(workspace.contents("v.mkv").as_deref(), Some("v.mkv"));
+        assert_eq!(
+            workspace.contents("Subs/2_English.srt").as_deref(),
+            Some("Subs/2_English.srt")
+        );
+        assert_eq!(workspace.names(), vec!["Subs", "v.mkv"]);
     }
 
     fn renumber_season(workspace: &Workspace) -> BatchResult {
