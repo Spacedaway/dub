@@ -24,21 +24,28 @@ jobs:
           persist-credentials: false
 
       - name: Check the tag matches Cargo.toml's version
+        id: version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -n 1)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml's version is $version."
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Read the release notes from the tag's message
+      - name: Read the release notes from CHANGELOG.md
         id: notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          git fetch --depth=1 --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" = tag ]; then
-            git tag --list --format='%(contents:subject)%0a%0a%(contents:body)' "$GITHUB_REF_NAME" > notes.txt
-          else
-            : > notes.txt
+          awk -v heading="## [$VERSION]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' > notes.txt
+          if ! grep -q '[^[:space:]]' notes.txt; then
+            echo "::error::CHANGELOG.md has no notes under '## [$VERSION]'."
+            exit 1
           fi
           delimiter=$(openssl rand -hex 16)
           {
