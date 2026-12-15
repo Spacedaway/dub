@@ -32,6 +32,7 @@ import type {
   ScannedFile,
   VolumeInfo,
 } from '@/ipc/contracts';
+import type {Update} from '@/ipc/updates';
 import type {PlanResult} from '@/store/live-plan';
 
 export type Activity =
@@ -42,7 +43,19 @@ export type Activity =
       batch: BatchKind;
       completedSteps: number;
       totalSteps: number;
-    };
+    }
+  | {kind: 'installingUpdate'};
+
+export type UpdateStatus =
+  | {kind: 'none'}
+  | {kind: 'available'; update: Update}
+  | {
+      kind: 'downloading';
+      update: Update;
+      receivedBytes: number;
+      totalBytes: number | null;
+    }
+  | {kind: 'downloaded'; update: Update};
 
 type SessionState = {
   files: Array<ScannedFile>;
@@ -60,6 +73,7 @@ type SessionState = {
   showLookups: ReadonlyMap<string, ShowLookup>;
   lookups: Lookups;
   presets: Array<Preset>;
+  update: UpdateStatus;
 };
 
 type SessionActions = {
@@ -87,6 +101,7 @@ type SessionActions = {
   setShowLookup: (groupKey: string, lookup: ShowLookup | null) => void;
   addVolumes: (volumes: Array<VolumeInfo>) => void;
   setLookupsEnabled: (enabled: boolean) => void;
+  setUpdate: (update: UpdateStatus) => void;
 };
 
 let lastStepId = 0;
@@ -141,6 +156,7 @@ export const useSession = create<SessionState & SessionActions>()(
     showLookups: new Map(),
     lookups: noLookups,
     presets: [],
+    update: {kind: 'none'},
 
     setFiles(files, overrideMoves = new Map()) {
       const sorted = [...files].sort(
@@ -284,6 +300,9 @@ export const useSession = create<SessionState & SessionActions>()(
         showLookups,
         lookups: deriveLookups(files, parsedNames, showLookups, lookupsEnabled),
       });
+    },
+    setUpdate(update) {
+      set({update});
     },
   })
 );

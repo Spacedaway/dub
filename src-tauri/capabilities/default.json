@@ -9,6 +9,10 @@
     "dialog:allow-open",
     "sql:allow-select",
     "sql:allow-execute",
+    "updater:allow-check",
+    "updater:allow-download",
+    "updater:allow-install",
+    "process:allow-restart",
     {
       "identifier": "http:default",
       "allow": [

@@ -5,6 +5,7 @@ import type {Preview} from '@/store/use-preview';
 import {Button} from '@/ui/button';
 import {FileGrid} from '@/features/file-grid/file-grid';
 import {BatchBanner} from '@/features/history/batch-banner';
+import {UpdateBanner} from '@/features/updates/update-banner';
 
 export function PreviewPane({preview}: {preview: Preview}) {
   const {
@@ -50,6 +51,7 @@ export function PreviewPane({preview}: {preview: Preview}) {
           </div>
         )}
       </header>
+      <UpdateBanner />
       <BatchBanner />
       {rows.length === 0 ? (
         <EmptyState />

@@ -38,6 +38,12 @@
     },
     "sql": {
       "preload": ["sqlite:cache.db"]
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENBMUNBRkY2OTc4QkU3QTIKUldTaTU0dVg5cThjeWlUZ0tFOUJmaVdOQjhLWkg5TW9KNWNvVERTZ1lJc3RPNEdkUjFzbkpxQnQK",
+      "endpoints": [
+        "https://github.com/Spacedaway/dub/releases/latest/download/latest.json"
+      ]
     }
   },
   "bundle": {

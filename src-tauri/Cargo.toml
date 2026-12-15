@@ -25,6 +25,8 @@ tauri-plugin-http = { version = "2.8.3", default-features = false, features = [
   "system-proxy",
 ] }
 tauri-plugin-sql = { version = "2.6.0", features = ["sqlite"] }
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-process = "2.4.0"
 # Pinned to link the same libsqlite3-sys as tauri-plugin-sql's sqlx.
 rusqlite = { version = "=0.32.1", features = ["bundled"] }
 thiserror = "2"
