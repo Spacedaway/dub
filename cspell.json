@@ -50,6 +50,7 @@
     "mntfromname",
     "mntonname",
     "mountpoint",
+    "msvc",
     "nobrowse",
     "noninteractive",
     "NOWAIT",
