@@ -13,6 +13,7 @@ import * as cache from '@/ipc/cache-db';
 import {errorMessage} from '@/ipc/command-error';
 import * as commands from '@/ipc/commands';
 import {persistDefaultTemplates} from '@/store/default-templates';
+import {persistFolderTemplates} from '@/store/folder-templates';
 import {useSession} from '@/store/session-store';
 
 const undoToastDuration = 10_000;
@@ -105,6 +106,8 @@ export function applyPreset(preset: Preset): void {
 function replaceSteps(settings: StepSettings): void {
   useSession.getState().replaceSteps(settings);
   void persistDefaultTemplates(settings.defaultTemplates);
+  if (settings.folderTemplates !== null)
+    void persistFolderTemplates(settings.folderTemplates);
 }
 
 function readStoredPreset(body: string): Array<Preset> {

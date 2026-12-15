@@ -26,6 +26,7 @@ import {
   type TextStepKind,
 } from '@/domain/steps/step';
 import type {DefaultTemplates} from '@/domain/suggestions/default-templates';
+import type {FolderTemplates} from '@/domain/suggestions/folder-templates';
 import type {
   BatchKind,
   JournalEntry,
@@ -84,6 +85,7 @@ type SessionActions = {
   setTemplateSource: (source: string) => void;
   setTemplateEnabled: (enabled: boolean) => void;
   setDefaultTemplates: (defaultTemplates: DefaultTemplates) => void;
+  setFolderTemplates: (folderTemplates: FolderTemplates) => void;
   replaceSteps: (settings: StepSettings) => void;
   setPresets: (presets: Array<Preset>) => void;
   addTextStep: (kind: TextStepKind) => string;
@@ -202,10 +204,14 @@ export const useSession = create<SessionState & SessionActions>()(
     setDefaultTemplates(defaultTemplates) {
       set({steps: {...get().steps, defaultTemplates}});
     },
-    replaceSteps({defaultTemplates, template, textSteps}) {
+    setFolderTemplates(folderTemplates) {
+      set({steps: {...get().steps, folderTemplates}});
+    },
+    replaceSteps({defaultTemplates, folderTemplates, template, textSteps}) {
       set({
         steps: {
           defaultTemplates,
+          folderTemplates: folderTemplates ?? get().steps.folderTemplates,
           template,
           textSteps: textSteps.map(step => ({...step, id: nextStepId()})),
         },

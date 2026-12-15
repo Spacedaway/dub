@@ -2,6 +2,10 @@ import {
   builtInDefaultTemplates,
   type DefaultTemplates,
 } from '@/domain/suggestions/default-templates';
+import {
+  builtInFolderTemplates,
+  type FolderTemplates,
+} from '@/domain/suggestions/folder-templates';
 import type {LetterCaseStyle} from '@/domain/text/letter-case';
 
 export type NameEnd = 'start' | 'end';
@@ -42,18 +46,21 @@ export type StepKind = 'template' | TextStepKind;
 
 export type Steps = {
   defaultTemplates: DefaultTemplates;
+  folderTemplates: FolderTemplates;
   template: TemplateStep;
   textSteps: Array<TextStep>;
 };
 
 export type StepSettings = {
   defaultTemplates: DefaultTemplates;
+  folderTemplates: FolderTemplates | null;
   template: TemplateStep;
   textSteps: Array<TextStepSettings>;
 };
 
 export const initialSteps: Steps = {
   defaultTemplates: builtInDefaultTemplates,
+  folderTemplates: builtInFolderTemplates,
   template: {source: '', enabled: true},
   textSteps: [],
 };

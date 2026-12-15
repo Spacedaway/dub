@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 
 import {followFileDrops} from '@/ipc/file-drop';
 import {loadDefaultTemplates} from '@/store/default-templates';
+import {loadFolderTemplates} from '@/store/folder-templates';
 import {followPlanning} from '@/store/live-plan';
 import {followLookups, loadLookupsSetting} from '@/store/lookups';
 import {loadPresets} from '@/store/presets';
@@ -27,6 +28,7 @@ followFileDrops({
 void loadHistory();
 void loadLookupsSetting();
 void loadDefaultTemplates();
+void loadFolderTemplates();
 void loadPresets();
 void checkForUpdate();
 

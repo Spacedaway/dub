@@ -1,5 +1,10 @@
 import {isObject} from '@/domain/json/json-guards';
-import {fileKinds, type FileKind} from '@/domain/suggestions/classify-file';
+import {
+  fileKinds,
+  hasEveryKind,
+  mapFileKinds,
+  type FileKind,
+} from '@/domain/suggestions/classify-file';
 import {parseTemplate} from '@/domain/templates/parse-template';
 import type {Template, TemplateParseResult} from '@/domain/templates/template';
 
@@ -32,7 +37,7 @@ export function parseDefaultTemplates(
     const result = parseDefaultTemplate(sources[kind]);
     return result.kind === 'parsed' ? result.template : null;
   });
-  return isComplete(templates) ? templates : null;
+  return hasEveryKind(templates) ? templates : null;
 }
 
 export function readTemplateSources(value: unknown): TemplateSources | null {
@@ -41,36 +46,20 @@ export function readTemplateSources(value: unknown): TemplateSources | null {
     const source = value[kind];
     return typeof source === 'string' ? source : null;
   });
-  return isComplete(sources) ? sources : null;
+  return hasEveryKind(sources) ? sources : null;
 }
 
-export function templateSources(templates: DefaultTemplates): TemplateSources {
+export function templateSources(
+  templates: Record<FileKind, {source: string}>
+): TemplateSources {
   return mapFileKinds(kind => templates[kind].source);
 }
 
-export function sameTemplates(
-  left: DefaultTemplates,
-  right: DefaultTemplates
+export function sameSources(
+  left: TemplateSources,
+  right: TemplateSources
 ): boolean {
-  return fileKinds.every(kind => left[kind].source === right[kind].source);
-}
-
-function mapFileKinds<Value>(
-  valueFor: (kind: FileKind) => Value
-): Record<FileKind, Value> {
-  return {
-    tvEpisode: valueFor('tvEpisode'),
-    datedEpisode: valueFor('datedEpisode'),
-    numberedEpisode: valueFor('numberedEpisode'),
-    film: valueFor('film'),
-    generic: valueFor('generic'),
-  };
-}
-
-function isComplete<Value>(
-  record: Record<FileKind, Value | null>
-): record is Record<FileKind, Value> {
-  return fileKinds.every(kind => record[kind] !== null);
+  return fileKinds.every(kind => left[kind] === right[kind]);
 }
 
 function parsedDefault(source: string): Template {

@@ -18,6 +18,10 @@ import {
   readTemplateSources,
   templateSources,
 } from '@/domain/suggestions/default-templates';
+import {
+  parseFolderTemplates,
+  type FolderTemplates,
+} from '@/domain/suggestions/folder-templates';
 import {letterCaseStyles} from '@/domain/text/letter-case';
 
 export type Preset = StepSettings & {name: string};
@@ -27,7 +31,7 @@ export type PresetReadResult =
   | {kind: 'invalid'; reason: string};
 
 const presetFormat = 'dub-preset';
-const presetVersion = 1;
+const presetVersion = 2;
 const maxTextSteps = 100;
 const maxTextLength = 1000;
 const loneSurrogate = /\p{Cs}/u;
@@ -42,6 +46,9 @@ export function presetJson(preset: Preset): JsonObject {
     version: presetVersion,
     name: preset.name,
     defaultTemplates: templateSources(preset.defaultTemplates),
+    ...(preset.folderTemplates === null
+      ? {}
+      : {folderTemplates: templateSources(preset.folderTemplates)}),
     template: {
       source: preset.template.source,
       enabled: preset.template.enabled,
@@ -63,12 +70,10 @@ export function readPresetText(text: string): PresetReadResult {
 export function readPreset(value: unknown): PresetReadResult {
   if (!isObject(value) || value.format !== presetFormat)
     return invalid("This isn't a Dub preset.");
-  if (value.version !== presetVersion)
-    return invalid(
-      isWholeNumber(value.version) && value.version > presetVersion
-        ? 'This preset needs a newer version of Dub.'
-        : "This preset's version isn't one Dub knows."
-    );
+  if (!isWholeNumber(value.version) || value.version < 1)
+    return invalid("This preset's version isn't one Dub knows.");
+  if (value.version > presetVersion)
+    return invalid('This preset needs a newer version of Dub.');
   if (typeof value.name !== 'string' || value.name.trim() === '')
     return invalid('The preset needs a name.');
   const name = value.name.trim();
@@ -76,6 +81,13 @@ export function readPreset(value: unknown): PresetReadResult {
   const sources = readTemplateSources(value.defaultTemplates);
   if (sources === null)
     return invalid("The preset's default templates are unreadable.");
+  const hasFolderTemplates =
+    value.version > 1 && value.folderTemplates !== undefined;
+  const folderSources = hasFolderTemplates
+    ? readTemplateSources(value.folderTemplates)
+    : null;
+  if (hasFolderTemplates && folderSources === null)
+    return invalid("The preset's folder templates are unreadable.");
   const template = readTemplateStep(value.template);
   if (template === null)
     return invalid("The preset's Template step is unreadable.");
@@ -96,6 +108,7 @@ export function readPreset(value: unknown): PresetReadResult {
   const texts = [
     name,
     ...fileKinds.map(kind => sources[kind]),
+    ...fileKinds.map(kind => folderSources?.[kind] ?? ''),
     template.source,
     ...textSteps.flatMap(textStepTexts),
   ];
@@ -105,9 +118,15 @@ export function readPreset(value: unknown): PresetReadResult {
   const defaultTemplates = parseDefaultTemplates(sources);
   if (defaultTemplates === null)
     return invalid('A default template in the preset is empty or invalid.');
+  let folderTemplates: FolderTemplates | null = null;
+  if (folderSources !== null) {
+    folderTemplates = parseFolderTemplates(folderSources);
+    if (folderTemplates === null)
+      return invalid('A folder template in the preset is invalid.');
+  }
   return {
     kind: 'read',
-    preset: {name, defaultTemplates, template, textSteps},
+    preset: {name, defaultTemplates, folderTemplates, template, textSteps},
   };
 }
 
